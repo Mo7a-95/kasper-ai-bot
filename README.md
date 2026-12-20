@@ -96,7 +96,7 @@ Activation keys may grant credits, a subscription duration, or both. Subscriptio
 - `/usage` and `/health` are administrator-only operational summaries.
 - `/revoke_key CODE` revokes an activation key that has not yet been redeemed.
 
-**Scope note:** request cooldown and concurrency state are in-memory and apply per running process. They reset on restart and are not shared across multiple Railway replicas. A distributed limiter is required before horizontal scaling.
+**Scope note:** request cooldown and concurrency state are in-memory and apply per running process. They reset on restart and are not shared across multiple Railway replicas. A distributed limiter is required before horizontal scaling. The in-memory guard is a best-effort abuse control, not a cross-replica security boundary.
 
 ## Phase 6 — reliability and release readiness
 
