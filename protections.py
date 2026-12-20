@@ -26,11 +26,11 @@ class RequestGuard:
         self.active_total = 0
 
     @asynccontextmanager
-    async def slot(self, user_id):
+    async def slot(self, user_id, enforce_cooldown=True):
         async with self._lock:
             now = time.monotonic()
             previous = self._last_request.get(user_id)
-            if previous is not None and now - previous < self.cooldown_seconds:
+            if enforce_cooldown and previous is not None and now - previous < self.cooldown_seconds:
                 raise RateLimitExceeded(self.cooldown_seconds - (now - previous))
             active = self._active.get(user_id, 0)
             if active >= self.max_concurrent_per_user:
