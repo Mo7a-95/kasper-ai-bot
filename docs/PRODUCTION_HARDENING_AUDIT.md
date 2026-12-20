@@ -37,3 +37,30 @@ This file records the initial findings and changes committed to the isolated dev
 ## Safety boundary
 
 All changes remain on the development branch and in draft PR #1. The main branch and Railway production service have not been changed. No live integration test or deployment is claimed.
+
+
+## Phase 3 — credits, activation and subscription foundations
+
+1. Added wallet balances with a non-negative database constraint.
+2. Added a credit ledger with unique idempotency references, balance-after snapshots, transaction kinds, and notes.
+3. Added atomic credit spending and adjustments; repeated references do not debit or credit twice.
+4. Added single-use activation keys. Only SHA-256 hashes are persisted; plaintext keys are displayed once to the administrator.
+5. Added optional subscription durations and extension from an existing active expiry for the same plan.
+6. Added configurable per-service credit costs in CREDIT_COSTS. Chat, vision, PDF, image, smart-mode and agent requests are charged through a common wrapper; provider failures receive a compensating credit refund.
+7. Added /balance, /plans, /redeem, /key, and /credit.
+
+## Phase 4 — admin controls
+
+1. /admin and admin callbacks are restricted to configured ADMIN_IDS.
+2. Dashboard statistics include registered users, message count, outstanding credits and active subscriptions.
+3. Admin user list shows Telegram ID, username and balance.
+4. Activation-key status list shows plan, credits, duration and status without exposing plaintext secrets.
+5. /broadcast MESSAGE sends to registered users and reports successes/failures.
+6. Added /key CREDITS DAYS [COUNT] [PLAN] and /credit USER_ID DELTA REASON.
+
+## Phase 3/4 limitations and validation
+
+- No online payment provider or payment webhook is integrated. Keys and credits are administered manually; no customer payment is accepted by this code.
+- Subscription plans are metadata labels/durations attached to activation keys, not recurring billing contracts.
+- Live Telegram delivery, API charging, and provider refund behavior still require a test bot and test API account.
+- Verify the production SQLite backup and Railway Volume before schema rollout.
