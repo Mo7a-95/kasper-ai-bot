@@ -233,13 +233,13 @@ async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
             extracted = "\n".join((page.extract_text() or "") for page in reader.pages)
             if extracted.strip():
                 prompt = extracted[:MAX_PDF_TEXT_CHARS]
-                response = await client.chat.completions.create(
+                response = await paid_call(update.effective_user.id, CREDIT_COSTS["pdf"], "pdf", lambda: client.chat.completions.create(
                     model=CHAT_MODEL,
                     messages=[
                         {"role": "system", "content": "لخص ملف PDF بالعربية، واذكر أهم النقاط بترتيب واضح. نبّه إلى أن النص قد يكون مقتطعاً إذا كان طويلاً."},
                         {"role": "user", "content": prompt},
                     ],
-                )
+                ))
                 await send_long_message(message, response.choices[0].message.content)
                 return
             # Bound scanned-page processing to control memory and API cost.
@@ -263,10 +263,10 @@ async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
                 image_content.append({"type": "image_url", "image_url":
                     {"url": f"data:image/png;base64,{encoded}"}})
-            response = await client.chat.completions.create(
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS["pdf"], "scanned_pdf", lambda: client.chat.completions.create(
                 model=VISION_MODEL,
                 messages=[{"role": "user", "content": image_content}],
-            )
+            ))
             result_text = response.choices[0].message.content or ""
             if scanned_count < page_count:
                 result_text += f"\n\nملاحظة: تمت معالجة {scanned_count} صفحات فقط من أصل {page_count} بسبب حد الصفحات المصوّرة."
