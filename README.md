@@ -55,3 +55,31 @@ Mount a Railway Volume and set `DATABASE_PATH` to a file inside its mount direct
 - User-facing provider errors do not expose raw exception details.
 - Admin callbacks are checked server-side against `ADMIN_IDS`.
 - This repository's CI runs Python compilation and pytest; passing CI is not a live Telegram/OpenAI integration test.
+
+
+## Credits, activation keys and subscriptions
+
+The bot now has an internal prepaid-credit wallet:
+
+- Each user has a non-negative integer credit balance.
+- Every credit adjustment/spend is recorded in \`credit_ledger\` with a globally unique idempotency reference.
+- Duplicate ledger references do not apply twice.
+- Spending cannot make a balance negative.
+- Failed provider calls trigger an automatic compensating credit entry.
+- Service prices are configured in \`CREDIT_COSTS\` in \`main.py\` (initial defaults: chat 1, vision 2, PDF 2, image 10, agent 3, smart commands 1).
+- \`/balance\` shows wallet balance and active subscriptions.
+- \`/plans\` explains the activation-key plans.
+- \`/redeem CODE\` redeems a single-use key.
+
+Admin commands (numeric Telegram IDs must be configured in \`ADMIN_IDS\`):
+
+- \`/key CREDITS DAYS [COUNT] [PLAN]\` creates up to 50 single-use keys. The plaintext is shown once; only its SHA-256 hash is stored.
+- \`/credit USER_ID DELTA REASON\` adds or removes credits with a ledger record. Negative adjustments are rejected if they would make the balance negative.
+- \`/broadcast MESSAGE\` sends a message to registered bot users and reports delivery failures.
+- \`/admin\` opens statistics, users, activation-key status and broadcast guidance.
+
+Activation keys may grant credits, a subscription duration, or both. Subscription duration is extended from the current expiry for an active subscription of the same plan. Keys are redeemed atomically and cannot be reused.
+
+**Payment boundary:** this implementation is an internal wallet and manual activation-key system. It does not charge cards, accept online payments, or verify bank transfers. Do not sell a key as paid until an authorized payment workflow has been integrated and reconciled. Payment provider selection and webhook verification are a separate step.
+
+**Operational caution:** back up the existing SQLite database before rolling out the new schema. The tables are created with \`CREATE TABLE IF NOT EXISTS\`; existing user and conversation records remain in place, but verify a backup and persistence volume before production cutover.
