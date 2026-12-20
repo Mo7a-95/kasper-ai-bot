@@ -3,6 +3,7 @@ import base64
 import logging
 import os
 import tempfile
+import uuid
 from pathlib import Path
 
 from openai import AsyncOpenAI
@@ -32,6 +33,7 @@ MAX_SCANNED_PDF_PAGES = int(os.getenv("MAX_SCANNED_PDF_PAGES", "5"))
 MAX_PHOTO_BYTES = int(os.getenv("MAX_PHOTO_BYTES", str(10 * 1024 * 1024)))
 MAX_PDF_TEXT_CHARS = 15000
 MAX_TELEGRAM_TEXT = 4000
+CREDIT_COSTS = {'chat': 1, 'vision': 2, 'pdf': 2, 'image': 10, 'agent': 3, 'smart': 1}
 
 if not TELEGRAM_BOT_TOKEN or not OPENAI_API_KEY:
     raise RuntimeError("Missing required TELEGRAM_BOT_TOKEN or OPENAI_API_KEY")
@@ -53,6 +55,18 @@ async def db_call(func, *args):
     return await asyncio.to_thread(func, *args)
 
 
+async def paid_call(user_id, amount, label, operation):
+    reference = f'usage:{uuid.uuid4().hex}'
+    try:
+        await db_call(storage.spend_credits, user_id, amount, reference, 'usage', label)
+    except ValueError as exc:
+        raise RuntimeError('INSUFFICIENT_CREDITS') from exc
+    try:
+        return await operation()
+    except Exception:
+        await db_call(storage.apply_credit, user_id, amount, f'refund:{reference}', 'refund', f'Automatic refund: {label}')
+        raise
+
 async def send_long_message(message, value):
     value = value or "لم يصل محتوى نصي في الاستجابة."
     for start in range(0, len(value), MAX_TELEGRAM_TEXT):
@@ -62,6 +76,7 @@ async def send_long_message(message, value):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await db_call(storage.save_user, user.id, user.username, user.first_name)
+    balance = await db_call(storage.get_balance, user.id)
     keyboard = [
         [InlineKeyboardButton("🧠 الذاكرة", callback_data="memory"),
          InlineKeyboardButton("🗑 مسح الذاكرة", callback_data="clear")],
@@ -72,7 +87,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "مرحباً بك 👋\nأنا مساعدك الذكي. أستطيع الإجابة والبرمجة والترجمة "
         "وتلخيص النصوص وتحليل الصور وملفات PDF وإنشاء الصور.\n\n"
-        "اكتب رسالتك أو استخدم /help لعرض الأوامر.",
+        "اكتب رسالتك أو استخدم /help لعرض الأوامر.\nرصيدك الحالي: {balance} نقطة.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
@@ -148,7 +163,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
         history = await db_call(storage.get_history, user.id)
         prompt = [{"role": "system", "content":
             "أنت مساعد ذكي تتحدث العربية بطلاقة، وتجيب بوضوح واحترافية. إذا لم تعرف معلومة فصرّح بذلك."}] + history
-        response = await client.responses.create(model=CHAT_MODEL, input=prompt)
+        response = await paid_call(user.id, CREDIT_COSTS["chat"], "chat", lambda: client.responses.create(model=CHAT_MODEL, input=prompt))
         answer = response.output_text
         if not answer:
             raise RuntimeError("Provider returned an empty text response")
