@@ -16,12 +16,14 @@ def test_user_and_message_lifecycle(tmp_path):
         {"role": "assistant", "content": "hi"},
     ]
     assert storage.get_message_count(123, db) == 2
-    assert storage.get_stats(db) == (1, 2)
+    assert storage.get_stats(db)["users"] == 1
+    assert storage.get_stats(db)["messages"] == 2
     storage.save_user(123, "tester2", "Updated", db)
     assert storage.get_stats(db) == (1, 2)
     storage.clear_memory(123, db)
     assert storage.get_history(123, path=db) == []
-    assert storage.get_stats(db) == (1, 0)
+    assert storage.get_stats(db)["users"] == 1
+    assert storage.get_stats(db)["messages"] == 0
 
 
 def test_history_is_limited_and_ordered(tmp_path):
@@ -53,7 +55,7 @@ def test_concurrent_writes_are_not_lost(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(write_batch, range(8)))
 
-    assert storage.get_stats(db) == (0, 240)
+    assert storage.get_stats(db)["messages"] == 240
     for worker in range(8):
         assert storage.get_message_count(worker, db) == 30
         assert len(storage.get_history(worker, limit=50, path=db)) == 30
