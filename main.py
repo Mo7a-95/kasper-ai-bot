@@ -526,7 +526,8 @@ async def post_init(application):
         BotCommand("newchat", "محادثة جديدة"), BotCommand("memory", "عرض الذاكرة"),
         BotCommand("clear", "مسح الذاكرة"), BotCommand("image", "إنشاء صورة"),
         BotCommand("admin", "لوحة المشرف"), BotCommand("balance", "رصيدك"), BotCommand("redeem", "تفعيل مفتاح"), BotCommand("plans", "الخطط"),
-        BotCommand("usage", "استخدام النظام للمشرف"), BotCommand("health", "حالة النظام للمشرف"),\n        BotCommand("revoke_key", "إلغاء مفتاح تفعيل غير مستخدم"),
+        BotCommand("usage", "استخدام النظام للمشرف"), BotCommand("health", "حالة النظام للمشرف"),
+        BotCommand("revoke_key", "إلغاء مفتاح تفعيل غير مستخدم"),
     ])
 
 
