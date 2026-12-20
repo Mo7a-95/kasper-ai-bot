@@ -16,6 +16,8 @@ Set these environment variables in the deployment platform (never commit secrets
 - `MAX_PDF_PAGES` — maximum total PDF pages; default: 80.
 - `MAX_SCANNED_PDF_PAGES` — maximum scanned pages rasterized and sent to vision; default: 5.
 - `MAX_PHOTO_BYTES` — maximum downloaded photo size; default: 10 MiB.
+- `RATE_LIMIT_SECONDS` — per-user paid-request cooldown; default: 2 seconds.
+- `MAX_CONCURRENT_PER_USER` — maximum simultaneous paid provider requests per user; default: 2.
 
 ## AI capabilities
 
