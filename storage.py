@@ -58,7 +58,7 @@ def save_message(user_id, role, content, path=DEFAULT_PATH):
 def get_history(user_id, limit=MAX_MEMORY, path=DEFAULT_PATH):
     with _connection(path) as conn:
         rows = conn.execute("""SELECT role, content FROM conversations
-            WHERE user_id=? ORDER BY id DESC LIMIT ?""", (user_id, limit)).fetchall()
+            WHERE user_id=? ORDER BY rowid DESC LIMIT ?""", (user_id, limit)).fetchall()
     rows.reverse()
     return [{"role": role, "content": content} for role, content in rows]
 
