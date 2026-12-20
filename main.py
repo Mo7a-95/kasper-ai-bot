@@ -305,11 +305,11 @@ async def smart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(f"استخدم: /{command} النص")
         return
     try:
-        response = await client.chat.completions.create(
+        response = await paid_call(update.effective_user.id, CREDIT_COSTS["smart"], "smart:" + command, lambda: client.chat.completions.create(
             model=CHAT_MODEL,
             messages=[{"role": "system", "content": SMART_COMMANDS[command]},
                       {"role": "user", "content": user_text}],
-        )
+        ))
         await send_long_message(update.effective_message, response.choices[0].message.content)
     except Exception:
         logger.exception("Smart command failed: %s", command)
@@ -338,7 +338,7 @@ async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
             request["tools"] = [{"type": "web_search_preview"}]
             request["tool_choice"] = "auto"
         try:
-            response = await client.responses.create(**request)
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS["agent"], "agent", lambda: client.responses.create(**request))
         except Exception:
             if not AGENT_WEB_SEARCH:
                 raise
