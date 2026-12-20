@@ -127,24 +127,31 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if query.from_user.id not in ADMIN_IDS:
             await query.message.reply_text("❌ هذا الإجراء للمشرف فقط.")
             return
-        if data in {"admin_stats", "open_admin"}:
-            users, messages = await db_call(storage.get_stats)
-            if data == "open_admin":
-                keyboard = [
-                    [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats")],
-                    [InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users")],
-                    [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast")],
-                ]
-                await query.message.reply_text("👑 لوحة المشرف",
-                    reply_markup=InlineKeyboardMarkup(keyboard))
-            else:
-                await query.message.reply_text(
-                    f"📊 الإحصائيات\n👥 المستخدمون: {users}\n🧠 الرسائل: {messages}")
+        if data == "open_admin":
+            keyboard = [
+                [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats")],
+                [InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users")],
+                [InlineKeyboardButton("🔑 المفاتيح", callback_data="admin_keys")],
+                [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast_help")],
+            ]
+            await query.message.reply_text("👑 لوحة المشرف", reply_markup=InlineKeyboardMarkup(keyboard))
+        elif data == "admin_stats":
+            stats = await db_call(storage.get_stats)
+            await query.message.reply_text(
+                f"📊 الإحصائيات\n👥 المستخدمون: {stats['users']}\n🧠 الرسائل: {stats['messages']}\n"
+                f"💳 الأرصدة القائمة: {stats['credits_outstanding']}\n⭐ الاشتراكات النشطة: {stats['active_subscriptions']}")
         elif data == "admin_users":
-            users, _ = await db_call(storage.get_stats)
-            await query.message.reply_text(f"👥 عدد المستخدمين: {users}")
-        elif data == "admin_broadcast":
-            await query.message.reply_text("📢 ميزة الإذاعة قيد التطوير.")
+            users, total = await db_call(storage.list_users, 20, 0)
+            lines = [f"👥 المستخدمون ({total}):"]
+            lines += [f"• {u['user_id']} | @{u['username'] or '—'} | رصيد {u['balance']}" for u in users]
+            await send_long_message(query.message, "\n".join(lines))
+        elif data == "admin_keys":
+            keys = await db_call(storage.list_activation_keys, 15)
+            lines = ["🔑 آخر المفاتيح:"]
+            lines += [f"• {k['plan_code']} | {k['credits']} نقطة | {k['duration_days']} يوم | {k['status']}" for k in keys]
+            await send_long_message(query.message, "\n".join(lines))
+        elif data == "admin_broadcast_help":
+            await query.message.reply_text("استخدم /broadcast ثم اكتب نص الرسالة بعد الأمر.")
     elif data == "clear":
         await db_call(storage.clear_memory, query.from_user.id)
         await query.message.reply_text("🗑 تم حذف الذاكرة.")
