@@ -264,3 +264,14 @@ def get_usage_summary(hours=24, path=DEFAULT_PATH):
     return {"requests": int(row["requests"]), "successful": int(row["successful"]),
             "failed": int(row["failed"]), "credits": int(row["credits"]),
             "avg_latency_ms": int(row["avg_latency_ms"])}
+
+
+def get_usage_by_service(hours=24, path=DEFAULT_PATH):
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours)))).isoformat()
+    with _connection(path) as conn:
+        rows = conn.execute("""SELECT service,COUNT(*) AS requests,
+            SUM(success) AS successful, SUM(CASE WHEN success=0 THEN 1 ELSE 0 END) AS failed,
+            SUM(CASE WHEN success=1 THEN credits ELSE 0 END) AS credits
+            FROM usage_events WHERE created_at>=? GROUP BY service ORDER BY requests DESC""",
+            (cutoff,)).fetchall()
+    return [dict(row) for row in rows]
