@@ -1,959 +1,349 @@
-from telegram import BotCommand
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup
-)
-
-from telegram.ext import (
-    ApplicationBuilder,
-    CommandHandler,
-    MessageHandler,
-    CallbackQueryHandler,
-    ContextTypes,
-    filters
-)
+import asyncio
+import base64
+import logging
+import os
+import tempfile
+from pathlib import Path
 
 from openai import AsyncOpenAI
-
-import tempfile
-import sqlite3
-import os
-import requests
 from pypdf import PdfReader
-import base64
-from pdf2image import convert_from_path
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    ApplicationBuilder, CallbackQueryHandler, CommandHandler, ContextTypes,
+    MessageHandler, filters,
+)
 
-# ==========================
-# TOKENS
-# ==========================
+import storage
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger(__name__)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-4o-mini")
-
-_admin_ids_raw = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "685333833"))
-ADMIN_IDS = {int(value.strip()) for value in _admin_ids_raw.split(",") if value.strip().isdigit()}
-ADMIN_ID = next(iter(ADMIN_IDS), 0)
+VISION_MODEL = os.getenv("VISION_MODEL", "gpt-4o")
+IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-1")
+_admin_raw = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", ""))
+ADMIN_IDS = {int(x.strip()) for x in _admin_raw.split(",") if x.strip().isdigit()}
+MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", str(15 * 1024 * 1024)))
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "80"))
+MAX_PDF_TEXT_CHARS = 15000
+MAX_TELEGRAM_TEXT = 4000
 
 if not TELEGRAM_BOT_TOKEN or not OPENAI_API_KEY:
-    raise RuntimeError("TELEGRAM_BOT_TOKEN and OPENAI_API_KEY must be configured")
+    raise RuntimeError("Missing required TELEGRAM_BOT_TOKEN or OPENAI_API_KEY")
 
-client = AsyncOpenAI(api_key=OPENAI_API_KEY)
+client = AsyncOpenAI(api_key=OPENAI_API_KEY, timeout=90.0, max_retries=2)
 
-import telegram
-import openai
+SMART_COMMANDS = {
+    "think": "فكر بعمق وقدّم إجابة منظمة ومدروسة.",
+    "research": "حلل الموضوع بعمق، وميّز الحقائق عن الاستنتاجات.",
+    "debate": "ناقش الموضوع من وجهات نظر متعددة مع الإيجابيات والسلبيات.",
+    "translate": "ترجم النص بدقة واحترافية مع الحفاظ على المعنى.",
+    "rewrite": "أعد صياغة النص بأسلوب احترافي وواضح.",
+    "seo": "حسّن النص لمحركات البحث دون حشو أو ادعاءات.",
+    "code": "تصرف كمبرمج خبير وقدّم حلاً واضحاً وآمناً.",
+}
 
-print("Telegram version:", telegram.__version__)
-print("OpenAI version:", openai.__version__)
-print("Telegram token exists:", bool(TELEGRAM_BOT_TOKEN))
-print("OpenAI key exists:", bool(OPENAI_API_KEY))
 
-# ==========================
-# DATABASE
-# ==========================
+async def db_call(func, *args):
+    return await asyncio.to_thread(func, *args)
 
-DATABASE_PATH = os.getenv("DATABASE_PATH", "memory.db")
-os.makedirs(os.path.dirname(os.path.abspath(DATABASE_PATH)), exist_ok=True)
-db = sqlite3.connect(DATABASE_PATH, check_same_thread=False, timeout=30)
-db.execute("PRAGMA journal_mode=WAL")
-db.execute("PRAGMA synchronous=NORMAL")
-db.execute("PRAGMA busy_timeout=30000")
 
-cursor = db.cursor()
+async def send_long_message(message, value):
+    value = value or "لم يصل محتوى نصي في الاستجابة."
+    for start in range(0, len(value), MAX_TELEGRAM_TEXT):
+        await message.reply_text(value[start:start + MAX_TELEGRAM_TEXT])
 
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS conversations(
-    user_id INTEGER,
-    role TEXT,
-    content TEXT
-)
-""")
-
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS users(
-    user_id INTEGER PRIMARY KEY,
-    username TEXT,
-    first_name TEXT,
-    join_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-)
-""")
-
-db.commit()
-
-MAX_MEMORY = 20
-
-# ==========================
-# MEMORY FUNCTIONS
-# ==========================
-
-def save_message(user_id, role, content):
-    cursor.execute(
-        "INSERT INTO conversations VALUES (?, ?, ?)",
-        (user_id, role, content)
-    )
-    db.commit()
-
-def get_history(user_id):
-
-    cursor.execute("""
-    SELECT role, content
-    FROM conversations
-    WHERE user_id=?
-    ORDER BY rowid DESC
-    LIMIT ?
-    """, (user_id, MAX_MEMORY))
-
-    rows = cursor.fetchall()
-
-    rows.reverse()
-
-    messages = [
-        {
-            "role": "system",
-            "content":
-            """
-            أنت { AI Bot 🤖 }.
-
-            مساعد ذكي متقدم.
-            تتحدث العربية بطلاقة.
-            تجيب باحترافية.
-            تساعد في البرمجة.
-            تساعد في الأعمال.
-            تساعد في التصميم.
-            تساعد في الدراسة.
-            تساعد في كتابة المحتوى.
-            """
-        }
-    ]
-
-    for role, content in rows:
-        messages.append({
-            "role": role,
-            "content": content
-        })
-
-    return messages
-    
-# ==========================
-# COMMANDS
-# ==========================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    save_user(update.effective_user)
-
+    user = update.effective_user
+    await db_call(storage.save_user, user.id, user.username, user.first_name)
     keyboard = [
-        [
-            InlineKeyboardButton(
-                "🧠 الذاكرة",
-                callback_data="memory"
-            ),
-            InlineKeyboardButton(
-                "🗑 مسح الذاكرة",
-                callback_data="clear"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "🎨 إنشاء صورة",
-                callback_data="image_help"
-            )
-        ]
+        [InlineKeyboardButton("🧠 الذاكرة", callback_data="memory"),
+         InlineKeyboardButton("🗑 مسح الذاكرة", callback_data="clear")],
+        [InlineKeyboardButton("🎨 إنشاء صورة", callback_data="image_help")],
     ]
-
-    if update.effective_user.id in ADMIN_IDS:
-        keyboard.append([
-            InlineKeyboardButton(
-                "👑 لوحة المشرف",
-                callback_data="open_admin"
-            )
-        ])
-
-    await update.message.reply_text(
-    "مرحباً بك،... 👋 \n\n"
-    "أنا مساعدك الذكي { AI Bot 🤖 } والذي يعمل بالذكاء الإصطناعي .\n\n"
-    "✨ يمكنني مساعدتك في :\n\n"
-    "💬 الإجابة على الأسئلة\n"
-    "💻 البرمجة وكتابة الأكواد\n"
-    "📝 كتابة وتلخيص النصوص\n"
-    "🌍 الترجمة\n"
-    "🎨 إنشاء الصور\n"
-    "📄 تحليل الصور وملفات PDF\n\n"
-    "                                             ━━━━━━━━━━━━━━━\n\n"
-    "💡 إكتب رسالتك في الأسفل للبدء ..."
-        
+    if user.id in ADMIN_IDS:
+        keyboard.append([InlineKeyboardButton("👑 لوحة المشرف", callback_data="open_admin")])
+    await update.effective_message.reply_text(
+        "مرحباً بك 👋\nأنا مساعدك الذكي. أستطيع الإجابة والبرمجة والترجمة "
+        "وتلخيص النصوص وتحليل الصور وملفات PDF وإنشاء الصور.\n\n"
+        "اكتب رسالتك أو استخدم /help لعرض الأوامر.",
+        reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    text = """
-الأوامر المتاحة:
-
-/newchat
-بدء محادثة جديدة ومسح الذاكرة السابقة
-
-/image 
-أذكر وصفاً للصورة لإنشائها 
-
-"""
-
-    await update.message.reply_text(text)
+    commands = [
+        "/start — بدء البوت", "/help — المساعدة", "/newchat — محادثة جديدة",
+        "/memory — عدد الرسائل المحفوظة", "/clear — مسح الذاكرة",
+        "/image وصف الصورة — إنشاء صورة", "/agent المهمة — تحليل مهمة",
+        "/think أو /research أو /debate أو /translate أو /rewrite أو /seo أو /code",
+        "/myid — عرض رقم حساب تيليجرام",
+    ]
+    await update.effective_message.reply_text("الأوامر المتاحة:\n" + "\n".join(commands))
 
 
 async def newchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    clear_memory(update.effective_user.id)
-
-    await update.message.reply_text(
-        "✅ تم بدء محادثة جديدة ومسح الذاكرة السابقة."
-    )
+    await db_call(storage.clear_memory, update.effective_user.id)
+    await update.effective_message.reply_text("✅ بدأت محادثة جديدة وتم مسح الذاكرة.")
 
 
 async def memory(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    user_id = update.effective_user.id
-
-    cursor.execute(
-        "SELECT COUNT(*) FROM conversations WHERE user_id=?",
-        (user_id,)
-    )
-
-    count = cursor.fetchone()[0]
-
-    await update.message.reply_text(
-        f"🧠 عدد الرسائل المحفوظة: {count}"
-    )
+    count = await db_call(storage.get_message_count, update.effective_user.id)
+    await update.effective_message.reply_text(f"🧠 عدد الرسائل المحفوظة: {count}")
 
 
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await db_call(storage.clear_memory, update.effective_user.id)
+    await update.effective_message.reply_text("🗑 تم حذف الذاكرة.")
 
-    clear_memory(update.effective_user.id)
-
-    await update.message.reply_text(
-        "🗑 تم حذف الذاكرة."
-    )
-
-
-def clear_memory(user_id):
-
-    cursor.execute(
-        "DELETE FROM conversations WHERE user_id=?",
-        (user_id,)
-    )
-
-    db.commit()
-
-
-def save_user(user):
-
-    cursor.execute(
-        """
-        INSERT OR REPLACE INTO users
-        (user_id, username, first_name)
-        VALUES (?, ?, ?)
-        """,
-        (
-            user.id,
-            user.username,
-            user.first_name
-        )
-    )
-
-    db.commit()
-
-# ==========================
-# BUTTONS
-# ==========================
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
     query = update.callback_query
-
     await query.answer()
-
-    # Protect every admin callback, not only the /admin command.
-    if query.data.startswith("admin_") and query.from_user.id not in ADMIN_IDS:
-        await query.message.reply_text("❌ هذا الإجراء للمشرف فقط.")
-        return
-
-    if query.data == "admin_stats":
-
-        cursor.execute("SELECT COUNT(*) FROM users")
-        total_users = cursor.fetchone()[0]
-
-        cursor.execute("SELECT COUNT(*) FROM conversations")
-        total_messages = cursor.fetchone()[0]
-
-        await query.message.reply_text(
-            f"📊 الإحصائيات\n\n"
-            f"👥 عدد المستخدمين: {total_users}\n"
-            f"🧠 عدد الرسائل المحفوظة: {total_messages}"
-        )
-
-    elif query.data == "admin_users":
-
-        cursor.execute("SELECT COUNT(*) FROM users")
-        total_users = cursor.fetchone()[0]
-
-        await query.message.reply_text(
-            f"👥 عدد المستخدمين: {total_users}"
-        )
-
-    elif query.data == "admin_broadcast":
-
-        await query.message.reply_text(
-            "📢 ميزة الإذاعة قيد التطوير."
-        )
-
-    elif query.data == "clear":
-
-        clear_memory(query.from_user.id)
-
-        await query.message.reply_text(
-            "🗑 تم حذف الذاكرة."
-        )
-        
-    elif query.data == "image_help":
-
-        await query.message.reply_text(
-            "استخدم:\n/image وصف الصورة"
-        )
-
-# ==========================
-# CHAT
-# ==========================
-
-async def send_long_message(message, text):
-
-    MAX_LENGTH = 4000
-
-    for i in range(0, len(text), MAX_LENGTH):
-        await message.reply_text(
-            text[i:i + MAX_LENGTH]
-        )
+    data = query.data or ""
+    if data.startswith("admin_") or data == "open_admin":
+        if query.from_user.id not in ADMIN_IDS:
+            await query.message.reply_text("❌ هذا الإجراء للمشرف فقط.")
+            return
+        if data in {"admin_stats", "open_admin"}:
+            users, messages = await db_call(storage.get_stats)
+            if data == "open_admin":
+                keyboard = [
+                    [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats")],
+                    [InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users")],
+                    [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast")],
+                ]
+                await query.message.reply_text("👑 لوحة المشرف",
+                    reply_markup=InlineKeyboardMarkup(keyboard))
+            else:
+                await query.message.reply_text(
+                    f"📊 الإحصائيات\n👥 المستخدمون: {users}\n🧠 الرسائل: {messages}")
+        elif data == "admin_users":
+            users, _ = await db_call(storage.get_stats)
+            await query.message.reply_text(f"👥 عدد المستخدمين: {users}")
+        elif data == "admin_broadcast":
+            await query.message.reply_text("📢 ميزة الإذاعة قيد التطوير.")
+    elif data == "clear":
+        await db_call(storage.clear_memory, query.from_user.id)
+        await query.message.reply_text("🗑 تم حذف الذاكرة.")
+    elif data == "memory":
+        count = await db_call(storage.get_message_count, query.from_user.id)
+        await query.message.reply_text(f"🧠 عدد الرسائل المحفوظة: {count}")
+    elif data == "image_help":
+        await query.message.reply_text("استخدم: /image وصف الصورة")
 
 
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    user = update.effective_user
     try:
+        await db_call(storage.save_user, user.id, user.username, user.first_name)
+        await db_call(storage.save_message, user.id, "user", message.text)
+        history = await db_call(storage.get_history, user.id)
+        prompt = [{"role": "system", "content":
+            "أنت مساعد ذكي تتحدث العربية بطلاقة، وتجيب بوضوح واحترافية."}] + history
+        response = await client.responses.create(model=CHAT_MODEL, input=prompt)
+        answer = response.output_text
+        await db_call(storage.save_message, user.id, "assistant", answer or "")
+        await send_long_message(message, answer)
+    except Exception:
+        logger.exception("Chat request failed")
+        await message.reply_text("❌ تعذر تنفيذ الطلب حالياً. حاول مرة أخرى لاحقاً.")
 
-        save_user(update.effective_user)
 
-        user_id = update.effective_user.id
-        user_message = update.message.text
-
-        save_message(
-            user_id,
-            "user",
-            user_message
+async def analyze_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    try:
+        await message.reply_text("🖼 جارٍ تحليل الصورة...")
+        photo_file = await context.bot.get_file(message.photo[-1].file_id)
+        with tempfile.TemporaryDirectory(prefix="kasper-photo-") as temp_dir:
+            path = Path(temp_dir) / "input.jpg"
+            await photo_file.download_to_drive(custom_path=str(path))
+            raw = path.read_bytes()
+        encoded = base64.b64encode(raw).decode("ascii")
+        response = await client.chat.completions.create(
+            model=VISION_MODEL,
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": "صف هذه الصورة بالتفصيل."},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
+            ]}],
         )
+        await send_long_message(message, response.choices[0].message.content)
+    except Exception:
+        logger.exception("Image analysis failed")
+        await message.reply_text("❌ تعذر تحليل الصورة حالياً.")
 
-        messages = get_history(user_id)
 
+async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    document = message.document
+    if document.file_size and document.file_size > MAX_PDF_BYTES:
+        await message.reply_text(f"❌ الحد الأقصى لحجم PDF هو {MAX_PDF_BYTES // (1024 * 1024)} MB.")
+        return
+    try:
+        await message.reply_text("📄 جارٍ قراءة الملف...")
+        remote = await context.bot.get_file(document.file_id)
+        with tempfile.TemporaryDirectory(prefix="kasper-pdf-") as temp_dir:
+            pdf_path = Path(temp_dir) / "upload.pdf"
+            await remote.download_to_drive(custom_path=str(pdf_path))
+            reader = PdfReader(str(pdf_path))
+            if len(reader.pages) > MAX_PDF_PAGES:
+                await message.reply_text(f"❌ الملف يتجاوز الحد المسموح ({MAX_PDF_PAGES} صفحة).")
+                return
+            extracted = "\n".join((page.extract_text() or "") for page in reader.pages)
+            if extracted.strip():
+                prompt = extracted[:MAX_PDF_TEXT_CHARS]
+                response = await client.chat.completions.create(
+                    model=CHAT_MODEL,
+                    messages=[
+                        {"role": "system", "content": "لخص ملف PDF بالعربية، واذكر أهم النقاط بترتيب واضح."},
+                        {"role": "user", "content": prompt},
+                    ],
+                )
+                await send_long_message(message, response.choices[0].message.content)
+                return
+            # Scanned PDFs need Poppler. Do not fail silently if it is absent.
+            try:
+                from pdf2image import convert_from_path
+                pages = await asyncio.to_thread(convert_from_path, str(pdf_path),
+                                                first_page=1, last_page=1,
+                                                dpi=120, fmt="png")
+            except Exception:
+                logger.exception("PDF rasterization failed (Poppler may be missing)")
+                await message.reply_text(
+                    "❌ تعذر قراءة الملف المصوّر. قد يحتاج الخادم إلى تثبيت Poppler؛ "
+                    "جرّب ملف PDF يحتوي نصاً قابلاً للتحديد.")
+                return
+            with tempfile.TemporaryDirectory(prefix="kasper-pdf-image-") as image_dir:
+                image_path = Path(image_dir) / "page.png"
+                pages[0].save(image_path, "PNG")
+                encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+            response = await client.chat.completions.create(
+                model=VISION_MODEL,
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": "استخرج النص من الصفحة واشرح محتواها بالعربية."},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+                ]}],
+            )
+            await send_long_message(message, response.choices[0].message.content)
+    except Exception:
+        logger.exception("PDF analysis failed")
+        await message.reply_text("❌ تعذر تحليل ملف PDF. تأكد من سلامة الملف وحاول مجدداً.")
+
+
+async def generate_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    prompt = " ".join(context.args).strip()
+    if not prompt:
+        await message.reply_text("اكتب وصف الصورة بعد الأمر /image")
+        return
+    try:
+        await message.reply_text("🎨 جارٍ إنشاء الصورة...")
+        result = await client.images.generate(model=IMAGE_MODEL, prompt=prompt, size="1024x1024")
+        image_bytes = base64.b64decode(result.data[0].b64_json)
+        with tempfile.TemporaryDirectory(prefix="kasper-generated-") as temp_dir:
+            path = Path(temp_dir) / "generated.png"
+            path.write_bytes(image_bytes)
+            with path.open("rb") as photo:
+                await message.reply_photo(photo=photo)
+    except Exception:
+        logger.exception("Image generation failed")
+        await message.reply_text("❌ تعذر إنشاء الصورة حالياً.")
+
+
+async def smart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    command = update.effective_message.text.split()[0][1:]
+    user_text = " ".join(context.args).strip()
+    if not user_text:
+        await update.effective_message.reply_text(f"استخدم: /{command} النص")
+        return
+    try:
+        response = await client.chat.completions.create(
+            model=CHAT_MODEL,
+            messages=[{"role": "system", "content": SMART_COMMANDS[command]},
+                      {"role": "user", "content": user_text}],
+        )
+        await send_long_message(update.effective_message, response.choices[0].message.content)
+    except Exception:
+        logger.exception("Smart command failed: %s", command)
+        await update.effective_message.reply_text("❌ تعذر تنفيذ الأمر حالياً.")
+
+
+async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    task = " ".join(context.args).strip()
+    if not task:
+        await update.effective_message.reply_text("استخدم: /agent المهمة")
+        return
+    try:
+        await update.effective_message.reply_text("🧠 جارٍ تحليل المهمة...")
         response = await client.responses.create(
             model=CHAT_MODEL,
-            input=messages,
-            timeout=300
+            input=[{"role": "system", "content":
+                "حلل المهمة، ضع خطة موجزة، ثم قدم نتيجة عملية مع توضيح الافتراضات."},
+                   {"role": "user", "content": task}],
         )
+        await send_long_message(update.effective_message, response.output_text)
+    except Exception:
+        logger.exception("Agent request failed")
+        await update.effective_message.reply_text("❌ تعذر تحليل المهمة حالياً.")
 
-        answer = response.output_text
-
-        save_message(
-            user_id,
-            "assistant",
-            answer
-        )
-        
-        await send_long_message(
-            update.message,
-            answer
-        )
-        
-    except Exception as e:
-
-        import traceback
-
-        print(traceback.format_exc())
-
-        await update.message.reply_text(
-            "❌ حدث خطأ أثناء تنفيذ الطلب. حاول مرة أخرى لاحقاً."
-
-        )
-
-# ==========================
-# IMAGE GENERATION
-# ==========================
-
-async def analyze_photo(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    try:
-
-        await update.message.reply_text(
-            "🖼 جاري تحليل الصورة..."
-        )
-
-        photo = update.message.photo[-1]
-
-        file = await context.bot.get_file(
-            photo.file_id
-        )
-
-        image_url = file.file_path
-
-        response = await client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "صف هذه الصورة بالتفصيل"
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": image_url
-                            }
-                        }
-                    ]
-                }
-            ]
-        )
-
-        answer = response.choices[0].message.content
-
-        await update.message.reply_text(answer)
-
-    except Exception as e:
-
-        print("VISION ERROR:", e)
-
-        await update.message.reply_text(
-            f"❌ {e}"
-        )
-    
-# ==========================
-# ADMIN PANEL
-# ==========================
-
-ADMIN_ID = 685333833
 
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
     if update.effective_user.id not in ADMIN_IDS:
-
-        await update.message.reply_text(
-            "❌ هذا الأمر للمشرف فقط."
-        )
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
         return
-
-    cursor.execute(
-        "SELECT COUNT(*) FROM users"
-    )
-    users = cursor.fetchone()[0]
-
-    cursor.execute(
-        "SELECT COUNT(*) FROM conversations"
-    )
-    messages = cursor.fetchone()[0]
-
+    users, messages = await db_call(storage.get_stats)
     keyboard = [
-        [
-            InlineKeyboardButton(
-                "📊 الإحصائيات",
-                callback_data="admin_stats"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                f"👥 المستخدمون ({users})",
-                callback_data="admin_users"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                f"📢 الإذاعة ({messages})",
-                callback_data="admin_broadcast"
-            )
-        ]
+        [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats")],
+        [InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users")],
+        [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast")],
     ]
+    await update.effective_message.reply_text(
+        f"👑 لوحة المشرف\nالمستخدمون: {users} | الرسائل: {messages}",
+        reply_markup=InlineKeyboardMarkup(keyboard))
 
-    await update.message.reply_text(
-        "👑 لوحة المشرف",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-# ==========================
-# MY ID
-# ==========================
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    await update.message.reply_text(
-        f"🆔 Your ID:\n{update.effective_user.id}"
-    )
-
-# ==========================
-# SMART COMMANDS
-# ==========================
-
-SMART_COMMANDS = {
-    "think": """
-فكر بعمق قبل الإجابة.
-حلل الموضوع خطوة بخطوة.
-""",
-
-    "research": """
-قم ببحث وتحليل شامل للموضوع.
-اعرض التفاصيل المهمة.
-""",
-
-    "debate": """
-ناقش الموضوع من عدة وجهات نظر.
-اعرض الإيجابيات والسلبيات.
-""",
-
-    "translate": """
-ترجم النص باحترافية.
-""",
-
-    "rewrite": """
-أعد صياغة النص بشكل احترافي.
-""",
-
-    "seo": """
-حسن النص لمحركات البحث SEO.
-""",
-
-    "code": """
-أنت مبرمج خبير.
-اكتب أكواد احترافية.
-""",
-}
-
-async def smart_command(update, context):
-
-    command = update.message.text.split()[0][1:]
-    user_text = " ".join(context.args)
-
-    if not user_text:
-        await update.message.reply_text(
-            f"استخدم:\n/{command} النص"
-        )
-        return
-
-    response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=[
-            {
-                "role": "system",
-                "content": SMART_COMMANDS[command]
-            },
-            {
-                "role": "user",
-                "content": user_text
-            }
-        ]
-    )
-
-    await update.message.reply_text(
-        response.choices[0].message.content
-    )
-
-async def agent(update, context):
-
-    task = " ".join(context.args)
-
-    if not task:
-        await update.message.reply_text(
-            "استخدم:\n/agent المهمة"
-        )
-        return
-
-    await update.message.reply_text(
-        "🧠 جاري تحليل المهمة..."
-    )
-
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        messages=[
-            {
-                "role": "system",
-                "content": """
-أنت وكيل ذكاء اصطناعي مستقل.
-
-قبل الإجابة:
-
-1. افهم الهدف النهائي.
-2. قسم المهمة إلى خطوات.
-3. نفذ كل خطوة بالتفصيل.
-4. راجع النتيجة.
-5. قدم أفضل إجابة نهائية.
-
-لا تعط إجابة سريعة.
-فكر وخطط أولاً.
-"""
-            },
-            {
-                "role": "user",
-                "content": task
-            }
-        ]
-    )
-
-    await update.message.reply_text(
-        response.choices[0].message.content
-    )
-
-# ==========================
-# PDF READER
-# ==========================
-
-async def analyze_pdf(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
-    try:
-
-        await update.message.reply_text(
-            "📄 جاري قراءة الملف..."
-        )
-
-        document = update.message.document
-
-        file = await context.bot.get_file(
-            document.file_id
-        )
-
-        with tempfile.NamedTemporaryFile(
-            suffix=".pdf",
-            delete=False
-        ) as temp_file:
-
-            pdf_path = temp_file.name
-
-        await file.download_to_drive(pdf_path)
-
-        text = ""
-
-        try:
-
-            with open(pdf_path, "rb") as pdf_file:
-
-                reader = PdfReader(pdf_file)
-
-                for page in reader.pages:
-
-                    page_text = page.extract_text()
-
-                    if page_text:
-                        text += page_text + "\n"
-
-        except Exception as pdf_error:
-
-            print("PDF READ ERROR:", pdf_error)
-
-        # ==========================
-        # PDF يحتوي نصاً
-        # ==========================
-
-        if text.strip():
-
-            if len(text) > 15000:
-                text = text[:15000]
-
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "لخص الملف بشكل احترافي مع أهم النقاط."
-                    },
-                    {
-                        "role": "user",
-                        "content": text
-                    }
-                ]
-            )
-
-            await update.message.reply_text(
-                response.choices[0].message.content
-            )
-
-            os.remove(pdf_path)
-            return
-
-        # ==========================
-        # PDF عبارة عن صورة
-        # ==========================
-
-        await update.message.reply_text(
-            "🖼 الملف يحتوي صوراً، جارٍ تحليل المحتوى..."
-        )
-
-        pages = convert_from_path(
-            pdf_path,
-            first_page=1,
-            last_page=1
-        )
-
-        image_path = pdf_path + ".png"
-
-        pages[0].save(
-            image_path,
-            "PNG"
-        )
-
-        with open(image_path, "rb") as img:
-
-            image_b64 = base64.b64encode(
-                img.read()
-            ).decode()
-
-        response = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text":
-                            """
-استخرج النص من الصورة إن وجد.
-إذا لم يوجد نص فاشرح محتوى الصفحة
-ولخصها بشكل احترافي.
-"""
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url":
-                                f"data:image/png;base64,{image_b64}"
-                            }
-                        }
-                    ]
-                }
-            ]
-        )
-
-        await update.message.reply_text(
-            response.choices[0].message.content
-        )
-
-        os.remove(pdf_path)
-        os.remove(image_path)
-
-    except Exception as e:
-
-        import traceback
-
-        print(traceback.format_exc())
-
-        await update.message.reply_text(
-            f"❌ {e}"
-        )
-
-async def generate_image(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
-    try:
-
-        prompt = " ".join(context.args)
-
-        if not prompt:
-            await update.message.reply_text(
-                "اكتب وصف الصورة بعد الأمر /image"
-            )
-            return
-
-        await update.message.reply_text(
-            "🎨 جاري إنشاء الصورة..."
-        )
-
-        result = await client.images.generate(
-            model="gpt-image-1",
-            prompt=prompt,
-            size="1024x1024"
-        )
-
-        import base64
-
-        image_bytes = base64.b64decode(
-            result.data[0].b64_json
-        )
-
-        image_path = "generated.png"
-
-        with open(image_path, "wb") as f:
-            f.write(image_bytes)
-
-        with open(image_path, "rb") as photo:
-            await update.message.reply_photo(photo)
-
-        os.remove(image_path)
-
-    except Exception as e:
-        await update.message.reply_text(
-            f"❌ {e}"
-        )
-    
-# ==========================
-# RUN
-# ==========================
-
-app = ApplicationBuilder().token(
-    TELEGRAM_BOT_TOKEN
-).build()
-
-app.add_handler(
-CommandHandler("start", start)
-)
-
-app.add_handler(
-    CommandHandler("help", help_command)
-)
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    text = """
-{ AI Bot 🤖 }
-
-الأوامر الأساسية:
-
-/start
-بدء البوت
-
-/help
-المساعدة
-
-/newchat
-بدء محادثة جديدة
-
-/memory
-عرض الذاكرة
-
-/clear
-مسح الذاكرة
-
-/image وصف الصورة
-إنشاء صورة
-
-🧠 الأوامر الذكية:
-
-/think سؤال
-تفكير عميق
-
-/research موضوع
-بحث وتحليل شامل
-
-/debate موضوع
-مناقشة من عدة زوايا
-
-/translate نص
-ترجمة
-
-/rewrite نص
-إعادة صياغة
-
-/seo نص
-تحسين SEO
-
-/code طلب
-كتابة أكواد برمجية
-"""
-
-    await update.message.reply_text(text)
-
-app.add_handler(
-CommandHandler("newchat", newchat)
-)
-
-app.add_handler(
-CommandHandler("memory", memory)
-)
-
-app.add_handler(
-CommandHandler("clear", clear)
-)
-
-app.add_handler(
-CommandHandler("image", generate_image)
-)
-
-app.add_handler(
-CommandHandler("myid", myid)
-)
-
-app.add_handler(
-CommandHandler("admin", admin)
-)
-
-app.add_handler(
-    CommandHandler("agent", agent)
-)
-
-for cmd in SMART_COMMANDS:
-    app.add_handler(
-        CommandHandler(
-            cmd,
-            smart_command
-        )
-    )
-    
-app.add_handler(
-CallbackQueryHandler(button_handler)
-)
-
-app.add_handler(
-    MessageHandler(
-        filters.PHOTO,
-        analyze_photo
-    )
-)
-
-app.add_handler(
-    MessageHandler(
-        filters.Document.PDF,
-        analyze_pdf
-    )
-)
-
-app.add_handler(
-MessageHandler(
-filters.TEXT & ~filters.COMMAND,
-chat
-)
-)
-
-async def set_commands(app):
-
-    commands = [
-    BotCommand("start", "بدء الإستخدام"),
-    BotCommand("help", "مساعدة"),
-
-    ]
-
-    await app.bot.set_my_commands(commands)
-    
-print("🚀 { AI Bot 🤖 } Started")
-
-app.post_init = set_commands
-
-async def error_handler(update, context):
-
-    print("ERROR OCCURRED")
-
-    print(context.error)
-
-app.add_error_handler(error_handler)
-
-app.run_polling(
-    drop_pending_updates=False
-)
+    await update.effective_message.reply_text(f"🆔 Your ID: {update.effective_user.id}")
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.error("Unhandled Telegram update error", exc_info=context.error)
+
+
+async def post_init(application):
+    await application.bot.set_my_commands([
+        BotCommand("start", "بدء الاستخدام"), BotCommand("help", "المساعدة"),
+        BotCommand("newchat", "محادثة جديدة"), BotCommand("memory", "عرض الذاكرة"),
+        BotCommand("clear", "مسح الذاكرة"), BotCommand("image", "إنشاء صورة"),
+        BotCommand("admin", "لوحة المشرف"),
+    ])
+
+
+def build_application():
+    storage.init_db()
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("newchat", newchat))
+    app.add_handler(CommandHandler("memory", memory))
+    app.add_handler(CommandHandler("clear", clear))
+    app.add_handler(CommandHandler("image", generate_image))
+    app.add_handler(CommandHandler("myid", myid))
+    app.add_handler(CommandHandler("admin", admin))
+    app.add_handler(CommandHandler("agent", agent))
+    for command in SMART_COMMANDS:
+        app.add_handler(CommandHandler(command, smart_command))
+    app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.PHOTO, analyze_photo))
+    app.add_handler(MessageHandler(filters.Document.PDF, analyze_pdf))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
+    app.add_error_handler(error_handler)
+    return app
+
+
+if __name__ == "__main__":
+    build_application().run_polling(drop_pending_updates=False)
