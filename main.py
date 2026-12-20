@@ -196,13 +196,13 @@ async def analyze_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             raw = path.read_bytes()
         encoded = base64.b64encode(raw).decode("ascii")
-        response = await client.chat.completions.create(
+        response = await paid_call(update.effective_user.id, CREDIT_COSTS["vision"], "vision", lambda: client.chat.completions.create(
             model=VISION_MODEL,
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": "صف هذه الصورة بالتفصيل، ولا تفترض معلومات غير ظاهرة فيها."},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
             ]}],
-        )
+        ))
         await send_long_message(message, response.choices[0].message.content)
     except Exception:
         logger.exception("Image analysis failed")
