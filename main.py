@@ -60,8 +60,8 @@ async def db_call(func, *args):
     return await asyncio.to_thread(func, *args)
 
 
-async def paid_call(user_id, amount, label, operation):
-    async with request_guard.slot(user_id):
+async def paid_call(user_id, amount, label, operation, enforce_cooldown=True):
+    async with request_guard.slot(user_id, enforce_cooldown=enforce_cooldown):
         reference = f'usage:{uuid.uuid4().hex}'
         try:
             await db_call(storage.spend_credits, user_id, amount, reference, 'usage', label)
@@ -359,7 +359,7 @@ async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
             request["tools"] = [{"type": "web_search_preview"}]
             request["tool_choice"] = "auto"
         try:
-            response = await paid_call(update.effective_user.id, CREDIT_COSTS["agent"], "agent", lambda: client.responses.create(**request))
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS["agent"], "agent", lambda: client.responses.create(**request), enforce_cooldown=False)
         except Exception:
             if not AGENT_WEB_SEARCH:
                 raise
