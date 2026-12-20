@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from openai import AsyncOpenAI
@@ -359,6 +360,89 @@ async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=InlineKeyboardMarkup(keyboard))
 
 
+
+async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    balance = await db_call(storage.get_balance, user_id)
+    subscriptions = await db_call(storage.list_subscriptions, user_id)
+    active = [s for s in subscriptions if s["status"] == "active" and s["expires_at"] > datetime.now(timezone.utc).isoformat()]
+    lines = [f"💳 رصيدك: {balance} نقطة."]
+    lines.extend([f"⭐ اشتراك {s['plan_code']} حتى {s['expires_at'][:10]}" for s in active])
+    if not active:
+        lines.append("لا يوجد اشتراك نشط حالياً.")
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+async def plans_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(
+        "📦 الخطط المتاحة عبر مفاتيح التفعيل:\n"
+        "• STARTER: رصيد حسب المفتاح.\n"
+        "• PRO: رصيد ومدة اشتراك يحددها المفتاح.\n"
+        "استخدم /redeem الرمز لتفعيل مفتاح صالح.")
+
+
+async def redeem_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.effective_message.reply_text("استخدم: /redeem رمز_التفعيل")
+        return
+    try:
+        result = await db_call(storage.redeem_activation_key, update.effective_user.id, context.args[0])
+        text = f"✅ تم التفعيل.\nأضيف: {result['credits_added']} نقطة.\nرصيدك: {result['balance']} نقطة.\nالخطة: {result['plan_code']}"
+        if result["expires_at"]:
+            text += f"\nينتهي الاشتراك: {result['expires_at'][:10]}"
+        await update.effective_message.reply_text(text)
+    except ValueError:
+        await update.effective_message.reply_text("❌ مفتاح غير صالح أو سبق استخدامه.")
+
+
+async def key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    try:
+        credits, days = int(context.args[0]), int(context.args[1])
+        count = int(context.args[2]) if len(context.args) > 2 else 1
+        plan = context.args[3].upper() if len(context.args) > 3 else ("PRO" if days else "STARTER")
+        keys = await db_call(storage.create_activation_keys, count, credits, days, plan, update.effective_user.id)
+        await send_long_message(update.effective_message, "🔑 احفظ المفاتيح الآن؛ لن تُعرض مرة أخرى:\n" + "\n".join(keys))
+    except (ValueError, IndexError):
+        await update.effective_message.reply_text("الاستخدام: /key عدد_النقاط مدة_الأيام [عدد_المفاتيح] [اسم_الخطة]")
+
+
+async def credit_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    try:
+        target, amount = int(context.args[0]), int(context.args[1])
+        reason = " ".join(context.args[2:]) or "Admin adjustment"
+        result = await db_call(storage.apply_credit, target, amount, "admin:" + uuid.uuid4().hex, "admin_adjustment", reason)
+        await update.effective_message.reply_text(f"✅ رصيد {target}: {result['balance']} نقطة.")
+    except (ValueError, IndexError):
+        await update.effective_message.reply_text("الاستخدام: /credit user_id مقدار_التغيير سبب_التعديل")
+
+
+async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    body = " ".join(context.args).strip()
+    if not body:
+        await update.effective_message.reply_text("استخدم: /broadcast نص الرسالة")
+        return
+    users, _ = await db_call(storage.list_users, 100000, 0)
+    sent = failed = 0
+    for item in users:
+        try:
+            await context.bot.send_message(chat_id=item["user_id"], text=body)
+            sent += 1
+        except Exception:
+            failed += 1
+            logger.warning("Broadcast failed for user_id=%s", item["user_id"], exc_info=True)
+        await asyncio.sleep(0.04)
+    await update.effective_message.reply_text(f"📢 تم الإرسال: {sent} | تعذر الإرسال: {failed}")
+
+
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"🆔 Your ID: {update.effective_user.id}")
 
@@ -372,7 +456,7 @@ async def post_init(application):
         BotCommand("start", "بدء الاستخدام"), BotCommand("help", "المساعدة"),
         BotCommand("newchat", "محادثة جديدة"), BotCommand("memory", "عرض الذاكرة"),
         BotCommand("clear", "مسح الذاكرة"), BotCommand("image", "إنشاء صورة"),
-        BotCommand("admin", "لوحة المشرف"),
+        BotCommand("admin", "لوحة المشرف"), BotCommand("balance", "رصيدك"), BotCommand("redeem", "تفعيل مفتاح"), BotCommand("plans", "الخطط"),
     ])
 
 
@@ -386,6 +470,12 @@ def build_application():
     app.add_handler(CommandHandler("clear", clear))
     app.add_handler(CommandHandler("image", generate_image))
     app.add_handler(CommandHandler("myid", myid))
+    app.add_handler(CommandHandler("balance", balance_command))
+    app.add_handler(CommandHandler("plans", plans_command))
+    app.add_handler(CommandHandler("redeem", redeem_command))
+    app.add_handler(CommandHandler("key", key_command))
+    app.add_handler(CommandHandler("credit", credit_command))
+    app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("admin", admin))
     app.add_handler(CommandHandler("agent", agent))
     for command in SMART_COMMANDS:
