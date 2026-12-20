@@ -359,14 +359,14 @@ async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
             request["tools"] = [{"type": "web_search_preview"}]
             request["tool_choice"] = "auto"
         try:
-            response = await paid_call(update.effective_user.id, CREDIT_COSTS["agent"], "agent", lambda: client.responses.create(**request), enforce_cooldown=False)
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS["agent"], "agent", lambda: client.responses.create(**request))
         except Exception:
             if not AGENT_WEB_SEARCH:
                 raise
             logger.warning("Agent web search unavailable; retrying without web tool", exc_info=True)
             request.pop("tools", None)
             request.pop("tool_choice", None)
-            response = await paid_call(update.effective_user.id, CREDIT_COSTS['agent'], 'agent_fallback', lambda: client.responses.create(**request))
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS['agent'], 'agent_fallback', lambda: client.responses.create(**request), enforce_cooldown=False)
         await send_long_message(update.effective_message, response.output_text)
     except Exception as exc:
         logger.exception("Agent request failed user_id=%s", update.effective_user.id)
@@ -478,9 +478,9 @@ async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     summary = await db_call(storage.get_usage_summary, 24)
     await update.effective_message.reply_text(
-        f"📈 استخدام آخر 24 ساعة\\nالطلبات: {summary['requests']}\\n"
-        f"الناجحة: {summary['successful']} | الفاشلة: {summary['failed']}\\n"
-        f"النقاط المستهلكة: {summary['credits']}\\nمتوسط زمن المزود: {summary['avg_latency_ms']} ms")
+        f"📈 استخدام آخر 24 ساعة\nالطلبات: {summary['requests']}\n"
+        f"الناجحة: {summary['successful']} | الفاشلة: {summary['failed']}\n"
+        f"النقاط المستهلكة: {summary['credits']}\nمتوسط زمن المزود: {summary['avg_latency_ms']} ms")
 
 
 async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -489,8 +489,8 @@ async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     stats = await db_call(storage.get_stats)
     await update.effective_message.reply_text(
-        "🩺 فحص التطبيق\\nالحالة: يعمل\\nقاعدة البيانات: متاحة\\n"
-        f"المستخدمون: {stats['users']}\\nالطلبات النشطة: {request_guard.active_total}")
+        "🩺 فحص التطبيق\nالحالة: يعمل\nقاعدة البيانات: متاحة\n"
+        f"المستخدمون: {stats['users']}\nالطلبات النشطة: {request_guard.active_total}")
 
 
 async def revoke_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
