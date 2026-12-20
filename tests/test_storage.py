@@ -64,3 +64,57 @@ def test_zero_history_limit_returns_empty(tmp_path):
     storage.init_db(db)
     storage.save_message(5, "user", "hello", db)
     assert storage.get_history(5, limit=0, path=db) == []
+
+
+def test_credit_ledger_idempotency_and_no_negative_balance(tmp_path):
+    db = str(tmp_path / "credits.sqlite3")
+    storage.init_db(db)
+    first = storage.apply_credit(7, 20, "grant:one", path=db)
+    duplicate = storage.apply_credit(7, 20, "grant:one", path=db)
+    assert first == {"balance": 20, "applied": True}
+    assert duplicate == {"balance": 20, "applied": False}
+    assert storage.get_balance(7, db) == 20
+    with pytest.raises(ValueError):
+        storage.spend_credits(7, 21, "spend:too-much", path=db)
+    assert storage.get_balance(7, db) == 20
+
+
+def test_activation_key_is_single_use_and_creates_subscription(tmp_path):
+    db = str(tmp_path / "activation.sqlite3")
+    storage.init_db(db)
+    key = storage.create_activation_keys(1, 100, 30, "PRO", 99, db)[0]
+    result = storage.redeem_activation_key(42, key, db)
+    assert result["credits_added"] == 100
+    assert result["balance"] == 100
+    assert result["plan_code"] == "PRO"
+    assert result["expires_at"] is not None
+    with pytest.raises(ValueError):
+        storage.redeem_activation_key(43, key, db)
+    assert storage.get_balance(43, db) == 0
+    assert len(storage.list_subscriptions(42, db)) == 1
+
+
+def test_credit_spend_is_idempotent(tmp_path):
+    db = str(tmp_path / "spend.sqlite3")
+    storage.init_db(db)
+    storage.apply_credit(5, 10, "grant:spend-test", path=db)
+    first = storage.spend_credits(5, 3, "usage:request-1", path=db)
+    second = storage.spend_credits(5, 3, "usage:request-1", path=db)
+    assert first == {"balance": 7, "applied": True}
+    assert second == {"balance": 7, "applied": False}
+    assert storage.get_balance(5, db) == 7
+
+
+def test_activation_key_concurrent_redemption_only_once(tmp_path):
+    db = str(tmp_path / "race.sqlite3")
+    storage.init_db(db)
+    key = storage.create_activation_keys(1, 50, 0, "STARTER", 1, db)[0]
+    def redeem(user_id):
+        try:
+            return storage.redeem_activation_key(user_id, key, db)
+        except ValueError:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(redeem, [10, 11]))
+    assert sum(result is not None for result in results) == 1
+    assert storage.get_balance(10, db) + storage.get_balance(11, db) == 50
