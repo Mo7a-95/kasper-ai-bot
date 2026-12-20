@@ -60,6 +60,13 @@ async def db_call(func, *args):
     return await asyncio.to_thread(func, *args)
 
 
+async def record_usage_safely(user_id, label, amount, success, latency_ms):
+    try:
+        await db_call(storage.record_usage, user_id, label, amount, success, latency_ms)
+    except Exception:
+        logger.exception("Usage telemetry write failed user_id=%s service=%s", user_id, label)
+
+
 async def paid_call(user_id, amount, label, operation, enforce_cooldown=True):
     async with request_guard.slot(user_id, enforce_cooldown=enforce_cooldown):
         reference = f'usage:{uuid.uuid4().hex}'
@@ -75,9 +82,9 @@ async def paid_call(user_id, amount, label, operation, enforce_cooldown=True):
                 await db_call(storage.apply_credit, user_id, amount, f'refund:{reference}', 'refund', f'Automatic refund: {label}')
             except Exception:
                 logger.exception("CRITICAL: automatic refund failed user_id=%s service=%s", user_id, label)
-            await db_call(storage.record_usage, user_id, label, amount, False, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
+            await record_usage_safely(user_id, label, amount, False, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
             raise
-        await db_call(storage.record_usage, user_id, label, amount, True, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
+        await record_usage_safely(user_id, label, amount, True, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
         return result
 
 
@@ -119,6 +126,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/start — بدء البوت", "/help — المساعدة", "/newchat — محادثة جديدة",
         "/memory — عدد الرسائل المحفوظة", "/clear — مسح الذاكرة",
         "/image وصف الصورة — إنشاء صورة", "/agent المهمة — وكيل تحليل وبحث",
+        "/balance — رصيدك", "/plans — الخطط", "/redeem CODE — تفعيل مفتاح",
         "/think أو /research أو /debate أو /translate أو /rewrite أو /seo أو /code",
         "/myid — عرض رقم حساب تيليجرام",
     ]
@@ -518,7 +526,7 @@ async def post_init(application):
         BotCommand("newchat", "محادثة جديدة"), BotCommand("memory", "عرض الذاكرة"),
         BotCommand("clear", "مسح الذاكرة"), BotCommand("image", "إنشاء صورة"),
         BotCommand("admin", "لوحة المشرف"), BotCommand("balance", "رصيدك"), BotCommand("redeem", "تفعيل مفتاح"), BotCommand("plans", "الخطط"),
-        BotCommand("usage", "استخدام النظام للمشرف"), BotCommand("health", "حالة النظام للمشرف"),
+        BotCommand("usage", "استخدام النظام للمشرف"), BotCommand("health", "حالة النظام للمشرف"),\n        BotCommand("revoke_key", "إلغاء مفتاح تفعيل غير مستخدم"),
     ])
 
 
