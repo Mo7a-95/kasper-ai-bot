@@ -83,3 +83,23 @@ Activation keys may grant credits, a subscription duration, or both. Subscriptio
 **Payment boundary:** this implementation is an internal wallet and manual activation-key system. It does not charge cards, accept online payments, or verify bank transfers. Do not sell a key as paid until an authorized payment workflow has been integrated and reconciled. Payment provider selection and webhook verification are a separate step.
 
 **Operational caution:** back up the existing SQLite database before rolling out the new schema. The tables are created with \`CREATE TABLE IF NOT EXISTS\`; existing user and conversation records remain in place, but verify a backup and persistence volume before production cutover.
+
+
+## Phase 5 — abuse protection and operational telemetry
+
+- Paid provider requests are protected by a per-user cooldown (default 2 seconds) and a per-user concurrent-request ceiling (default 2).
+- Configure `RATE_LIMIT_SECONDS` and `MAX_CONCURRENT_PER_USER` to tune those controls.
+- Provider usage events store user ID, service label, charged credits, success/failure and latency. They do not store prompts, uploaded documents, image bytes, API keys or provider response content.
+- Failed provider calls attempt an idempotent compensating credit refund; refund failures are logged at critical level for administrator follow-up.
+- `/usage` and `/health` are administrator-only operational summaries.
+- `/revoke_key CODE` revokes an activation key that has not yet been redeemed.
+
+**Scope note:** request cooldown and concurrency state are in-memory and apply per running process. They reset on restart and are not shared across multiple Railway replicas. A distributed limiter is required before horizontal scaling.
+
+## Phase 6 — reliability and release readiness
+
+- Added focused tests for rate limiting, concurrency-slot release, and usage telemetry.
+- Added service-level usage aggregation for administrator review.
+- Fixed the start message to display the actual wallet balance.
+- Agent fallback requests are still charged and recorded; the fallback bypasses only the cooldown for the same in-flight logical request.
+- Release remains gated on test-bot/provider integration, persistent-volume verification, database backup/restore rehearsal, and production configuration review.
