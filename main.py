@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 import uuid
+from protections import RequestGuard, RateLimitExceeded, ConcurrencyLimitExceeded
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,9 @@ MAX_PHOTO_BYTES = int(os.getenv("MAX_PHOTO_BYTES", str(10 * 1024 * 1024)))
 MAX_PDF_TEXT_CHARS = 15000
 MAX_TELEGRAM_TEXT = 4000
 CREDIT_COSTS = {'chat': 1, 'vision': 2, 'pdf': 2, 'image': 10, 'agent': 3, 'smart': 1}
+RATE_LIMIT_SECONDS = float(os.getenv('RATE_LIMIT_SECONDS', '2'))
+MAX_CONCURRENT_PER_USER = int(os.getenv('MAX_CONCURRENT_PER_USER', '2'))
+request_guard = RequestGuard(RATE_LIMIT_SECONDS, MAX_CONCURRENT_PER_USER)
 
 if not TELEGRAM_BOT_TOKEN or not OPENAI_API_KEY:
     raise RuntimeError("Missing required TELEGRAM_BOT_TOKEN or OPENAI_API_KEY")
@@ -57,16 +61,33 @@ async def db_call(func, *args):
 
 
 async def paid_call(user_id, amount, label, operation):
-    reference = f'usage:{uuid.uuid4().hex}'
-    try:
-        await db_call(storage.spend_credits, user_id, amount, reference, 'usage', label)
-    except ValueError as exc:
-        raise RuntimeError('INSUFFICIENT_CREDITS') from exc
-    try:
-        return await operation()
-    except Exception:
-        await db_call(storage.apply_credit, user_id, amount, f'refund:{reference}', 'refund', f'Automatic refund: {label}')
-        raise
+    async with request_guard.slot(user_id):
+        reference = f'usage:{uuid.uuid4().hex}'
+        try:
+            await db_call(storage.spend_credits, user_id, amount, reference, 'usage', label)
+        except ValueError as exc:
+            raise RuntimeError('INSUFFICIENT_CREDITS') from exc
+        started = datetime.now(timezone.utc)
+        try:
+            result = await operation()
+        except Exception:
+            try:
+                await db_call(storage.apply_credit, user_id, amount, f'refund:{reference}', 'refund', f'Automatic refund: {label}')
+            except Exception:
+                logger.exception("CRITICAL: automatic refund failed user_id=%s service=%s", user_id, label)
+            await db_call(storage.record_usage, user_id, label, amount, False, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
+            raise
+        await db_call(storage.record_usage, user_id, label, amount, True, int((datetime.now(timezone.utc)-started).total_seconds()*1000))
+        return result
+
+
+async def reply_for_error(message, exc, fallback="❌ تعذر تنفيذ الطلب حالياً. حاول مرة أخرى لاحقاً."):
+    if isinstance(exc, RuntimeError) and str(exc) == "INSUFFICIENT_CREDITS":
+        await message.reply_text("💳 رصيدك غير كافٍ. استخدم /balance لمعرفة رصيدك.")
+    elif isinstance(exc, (RateLimitExceeded, ConcurrencyLimitExceeded)):
+        await message.reply_text(str(exc))
+    else:
+        await message.reply_text(fallback)
 
 async def send_long_message(message, value):
     value = value or "لم يصل محتوى نصي في الاستجابة."
@@ -88,7 +109,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "مرحباً بك 👋\nأنا مساعدك الذكي. أستطيع الإجابة والبرمجة والترجمة "
         "وتلخيص النصوص وتحليل الصور وملفات PDF وإنشاء الصور.\n\n"
-        "اكتب رسالتك أو استخدم /help لعرض الأوامر.\nرصيدك الحالي: {balance} نقطة.",
+        f"اكتب رسالتك أو استخدم /help لعرض الأوامر.\nرصيدك الحالي: {balance} نقطة.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
@@ -177,9 +198,9 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
             raise RuntimeError("Provider returned an empty text response")
         await db_call(storage.save_message, user.id, "assistant", answer)
         await send_long_message(message, answer)
-    except Exception:
-        logger.exception("Chat request failed")
-        await message.reply_text("❌ تعذر تنفيذ الطلب حالياً. حاول مرة أخرى لاحقاً.")
+    except Exception as exc:
+        logger.exception("Chat request failed user_id=%s", user.id)
+        await reply_for_error(message, exc)
 
 
 async def analyze_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -204,9 +225,9 @@ async def analyze_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]}],
         ))
         await send_long_message(message, response.choices[0].message.content)
-    except Exception:
-        logger.exception("Image analysis failed")
-        await message.reply_text("❌ تعذر تحليل الصورة حالياً.")
+    except Exception as exc:
+        logger.exception("Image analysis failed user_id=%s", update.effective_user.id)
+        await reply_for_error(message, exc, "❌ تعذر تحليل الصورة حالياً.")
 
 
 async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -271,9 +292,9 @@ async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if scanned_count < page_count:
                 result_text += f"\n\nملاحظة: تمت معالجة {scanned_count} صفحات فقط من أصل {page_count} بسبب حد الصفحات المصوّرة."
             await send_long_message(message, result_text)
-    except Exception:
-        logger.exception("PDF analysis failed")
-        await message.reply_text("❌ تعذر تحليل ملف PDF. تأكد من سلامة الملف وحاول مجدداً.")
+    except Exception as exc:
+        logger.exception("PDF analysis failed user_id=%s", update.effective_user.id)
+        await reply_for_error(message, exc, "❌ تعذر تحليل ملف PDF. تأكد من سلامة الملف وحاول مجدداً.")
 
 
 async def generate_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -293,9 +314,9 @@ async def generate_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
             path.write_bytes(image_bytes)
             with path.open("rb") as photo:
                 await message.reply_photo(photo=photo)
-    except Exception:
-        logger.exception("Image generation failed")
-        await message.reply_text("❌ تعذر إنشاء الصورة حالياً.")
+    except Exception as exc:
+        logger.exception("Image generation failed user_id=%s", update.effective_user.id)
+        await reply_for_error(message, exc, "❌ تعذر إنشاء الصورة حالياً.")
 
 
 async def smart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -311,9 +332,9 @@ async def smart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                       {"role": "user", "content": user_text}],
         ))
         await send_long_message(update.effective_message, response.choices[0].message.content)
-    except Exception:
-        logger.exception("Smart command failed: %s", command)
-        await update.effective_message.reply_text("❌ تعذر تنفيذ الأمر حالياً.")
+    except Exception as exc:
+        logger.exception("Smart command failed: %s user_id=%s", command, update.effective_user.id)
+        await reply_for_error(update.effective_message, exc)
 
 
 async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -345,11 +366,11 @@ async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
             logger.warning("Agent web search unavailable; retrying without web tool", exc_info=True)
             request.pop("tools", None)
             request.pop("tool_choice", None)
-            response = await client.responses.create(**request)
+            response = await paid_call(update.effective_user.id, CREDIT_COSTS['agent'], 'agent_fallback', lambda: client.responses.create(**request))
         await send_long_message(update.effective_message, response.output_text)
-    except Exception:
-        logger.exception("Agent request failed")
-        await update.effective_message.reply_text("❌ تعذر تحليل المهمة حالياً.")
+    except Exception as exc:
+        logger.exception("Agent request failed user_id=%s", update.effective_user.id)
+        await reply_for_error(update.effective_message, exc, "❌ تعذر تحليل المهمة حالياً.")
 
 
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
