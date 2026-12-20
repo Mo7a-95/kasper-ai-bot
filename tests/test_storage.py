@@ -19,7 +19,8 @@ def test_user_and_message_lifecycle(tmp_path):
     assert storage.get_stats(db)["users"] == 1
     assert storage.get_stats(db)["messages"] == 2
     storage.save_user(123, "tester2", "Updated", db)
-    assert storage.get_stats(db) == (1, 2)
+    assert storage.get_stats(db)["users"] == 1
+    assert storage.get_stats(db)["messages"] == 2
     storage.clear_memory(123, db)
     assert storage.get_history(123, path=db) == []
     assert storage.get_stats(db)["users"] == 1
