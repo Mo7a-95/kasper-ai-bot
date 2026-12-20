@@ -14,7 +14,7 @@ from telegram.ext import (
     filters
 )
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 import tempfile
 import sqlite3
@@ -30,11 +30,16 @@ from pdf2image import convert_from_path
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-6.2-sol")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-4o-mini")
 
-ADMIN_ID = 685333833
+_admin_ids_raw = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "685333833"))
+ADMIN_IDS = {int(value.strip()) for value in _admin_ids_raw.split(",") if value.strip().isdigit()}
+ADMIN_ID = next(iter(ADMIN_IDS), 0)
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+if not TELEGRAM_BOT_TOKEN or not OPENAI_API_KEY:
+    raise RuntimeError("TELEGRAM_BOT_TOKEN and OPENAI_API_KEY must be configured")
+
+client = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
 import telegram
 import openai
@@ -48,10 +53,12 @@ print("OpenAI key exists:", bool(OPENAI_API_KEY))
 # DATABASE
 # ==========================
 
-db = sqlite3.connect(
-    "memory.db",
-    check_same_thread=False
-)
+DATABASE_PATH = os.getenv("DATABASE_PATH", "memory.db")
+os.makedirs(os.path.dirname(os.path.abspath(DATABASE_PATH)), exist_ok=True)
+db = sqlite3.connect(DATABASE_PATH, check_same_thread=False, timeout=30)
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("PRAGMA synchronous=NORMAL")
+db.execute("PRAGMA busy_timeout=30000")
 
 cursor = db.cursor()
 
@@ -155,7 +162,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
     ]
 
-    if update.effective_user.id == ADMIN_ID:
+    if update.effective_user.id in ADMIN_IDS:
         keyboard.append([
             InlineKeyboardButton(
                 "👑 لوحة المشرف",
@@ -338,7 +345,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         messages = get_history(user_id)
 
-        response = client.responses.create(
+        response = await client.responses.create(
             model=CHAT_MODEL,
             input=messages,
             timeout=300
@@ -390,7 +397,7 @@ async def analyze_photo(
 
         image_url = file.file_path
 
-        response = client.chat.completions.create(
+        response = await client.chat.completions.create(
             model="gpt-4o",
             messages=[
                 {
@@ -431,7 +438,7 @@ ADMIN_ID = 685333833
 
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    if update.effective_user.id != ADMIN_ID:
+    if update.effective_user.id not in ADMIN_IDS:
 
         await update.message.reply_text(
             "❌ هذا الأمر للمشرف فقط."
@@ -765,7 +772,7 @@ async def generate_image(
             "🎨 جاري إنشاء الصورة..."
         )
 
-        result = client.images.generate(
+        result = await client.images.generate(
             model="gpt-image-1",
             prompt=prompt,
             size="1024x1024"
@@ -943,5 +950,5 @@ async def error_handler(update, context):
 app.add_error_handler(error_handler)
 
 app.run_polling(
-    drop_pending_updates=True
+    drop_pending_updates=False
 )
