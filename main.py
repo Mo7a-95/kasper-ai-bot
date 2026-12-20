@@ -272,6 +272,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await query.answer()
 
+    # Protect every admin callback, not only the /admin command.
+    if query.data.startswith("admin_") and query.from_user.id not in ADMIN_IDS:
+        await query.message.reply_text("❌ هذا الإجراء للمشرف فقط.")
+        return
+
     if query.data == "admin_stats":
 
         cursor.execute("SELECT COUNT(*) FROM users")
@@ -371,7 +376,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
         print(traceback.format_exc())
 
         await update.message.reply_text(
-            f"❌ {e}"
+            "❌ حدث خطأ أثناء تنفيذ الطلب. حاول مرة أخرى لاحقاً."
 
         )
 
