@@ -23,10 +23,13 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-4o-mini")
 VISION_MODEL = os.getenv("VISION_MODEL", "gpt-4o")
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-1")
+AGENT_WEB_SEARCH = os.getenv("AGENT_WEB_SEARCH", "true").lower() in {"1", "true", "yes", "on"}
 _admin_raw = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", ""))
 ADMIN_IDS = {int(x.strip()) for x in _admin_raw.split(",") if x.strip().isdigit()}
 MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", str(15 * 1024 * 1024)))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "80"))
+MAX_SCANNED_PDF_PAGES = int(os.getenv("MAX_SCANNED_PDF_PAGES", "5"))
+MAX_PHOTO_BYTES = int(os.getenv("MAX_PHOTO_BYTES", str(10 * 1024 * 1024)))
 MAX_PDF_TEXT_CHARS = 15000
 MAX_TELEGRAM_TEXT = 4000
 
@@ -37,7 +40,7 @@ client = AsyncOpenAI(api_key=OPENAI_API_KEY, timeout=90.0, max_retries=2)
 
 SMART_COMMANDS = {
     "think": "فكر بعمق وقدّم إجابة منظمة ومدروسة.",
-    "research": "حلل الموضوع بعمق، وميّز الحقائق عن الاستنتاجات.",
+    "research": "حلل الموضوع بعمق، وميّز الحقائق عن الاستنتاجات. اذكر المصادر إذا استخدمت البحث.",
     "debate": "ناقش الموضوع من وجهات نظر متعددة مع الإيجابيات والسلبيات.",
     "translate": "ترجم النص بدقة واحترافية مع الحفاظ على المعنى.",
     "rewrite": "أعد صياغة النص بأسلوب احترافي وواضح.",
@@ -78,7 +81,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     commands = [
         "/start — بدء البوت", "/help — المساعدة", "/newchat — محادثة جديدة",
         "/memory — عدد الرسائل المحفوظة", "/clear — مسح الذاكرة",
-        "/image وصف الصورة — إنشاء صورة", "/agent المهمة — تحليل مهمة",
+        "/image وصف الصورة — إنشاء صورة", "/agent المهمة — وكيل تحليل وبحث",
         "/think أو /research أو /debate أو /translate أو /rewrite أو /seo أو /code",
         "/myid — عرض رقم حساب تيليجرام",
     ]
@@ -144,10 +147,12 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await db_call(storage.save_message, user.id, "user", message.text)
         history = await db_call(storage.get_history, user.id)
         prompt = [{"role": "system", "content":
-            "أنت مساعد ذكي تتحدث العربية بطلاقة، وتجيب بوضوح واحترافية."}] + history
+            "أنت مساعد ذكي تتحدث العربية بطلاقة، وتجيب بوضوح واحترافية. إذا لم تعرف معلومة فصرّح بذلك."}] + history
         response = await client.responses.create(model=CHAT_MODEL, input=prompt)
         answer = response.output_text
-        await db_call(storage.save_message, user.id, "assistant", answer or "")
+        if not answer:
+            raise RuntimeError("Provider returned an empty text response")
+        await db_call(storage.save_message, user.id, "assistant", answer)
         await send_long_message(message, answer)
     except Exception:
         logger.exception("Chat request failed")
@@ -162,12 +167,16 @@ async def analyze_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with tempfile.TemporaryDirectory(prefix="kasper-photo-") as temp_dir:
             path = Path(temp_dir) / "input.jpg"
             await photo_file.download_to_drive(custom_path=str(path))
+            if path.stat().st_size > MAX_PHOTO_BYTES:
+                await message.reply_text(
+                    f"❌ حجم الصورة يتجاوز الحد المسموح ({MAX_PHOTO_BYTES // (1024 * 1024)} MB).")
+                return
             raw = path.read_bytes()
         encoded = base64.b64encode(raw).decode("ascii")
         response = await client.chat.completions.create(
             model=VISION_MODEL,
             messages=[{"role": "user", "content": [
-                {"type": "text", "text": "صف هذه الصورة بالتفصيل."},
+                {"type": "text", "text": "صف هذه الصورة بالتفصيل، ولا تفترض معلومات غير ظاهرة فيها."},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
             ]}],
         )
@@ -189,8 +198,13 @@ async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with tempfile.TemporaryDirectory(prefix="kasper-pdf-") as temp_dir:
             pdf_path = Path(temp_dir) / "upload.pdf"
             await remote.download_to_drive(custom_path=str(pdf_path))
+            if pdf_path.stat().st_size > MAX_PDF_BYTES:
+                await message.reply_text(
+                    f"❌ الحد الأقصى لحجم PDF هو {MAX_PDF_BYTES // (1024 * 1024)} MB.")
+                return
             reader = PdfReader(str(pdf_path))
-            if len(reader.pages) > MAX_PDF_PAGES:
+            page_count = len(reader.pages)
+            if page_count > MAX_PDF_PAGES:
                 await message.reply_text(f"❌ الملف يتجاوز الحد المسموح ({MAX_PDF_PAGES} صفحة).")
                 return
             extracted = "\n".join((page.extract_text() or "") for page in reader.pages)
@@ -199,36 +213,41 @@ async def analyze_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 response = await client.chat.completions.create(
                     model=CHAT_MODEL,
                     messages=[
-                        {"role": "system", "content": "لخص ملف PDF بالعربية، واذكر أهم النقاط بترتيب واضح."},
+                        {"role": "system", "content": "لخص ملف PDF بالعربية، واذكر أهم النقاط بترتيب واضح. نبّه إلى أن النص قد يكون مقتطعاً إذا كان طويلاً."},
                         {"role": "user", "content": prompt},
                     ],
                 )
                 await send_long_message(message, response.choices[0].message.content)
                 return
-            # Scanned PDFs need Poppler. Do not fail silently if it is absent.
+            # Bound scanned-page processing to control memory and API cost.
+            scanned_count = min(page_count, MAX_SCANNED_PDF_PAGES)
             try:
                 from pdf2image import convert_from_path
-                pages = await asyncio.to_thread(convert_from_path, str(pdf_path),
-                                                first_page=1, last_page=1,
-                                                dpi=120, fmt="png")
+                pages = await asyncio.to_thread(
+                    convert_from_path, str(pdf_path), first_page=1,
+                    last_page=scanned_count, dpi=120, fmt="png")
             except Exception:
                 logger.exception("PDF rasterization failed (Poppler may be missing)")
                 await message.reply_text(
                     "❌ تعذر قراءة الملف المصوّر. قد يحتاج الخادم إلى تثبيت Poppler؛ "
                     "جرّب ملف PDF يحتوي نصاً قابلاً للتحديد.")
                 return
-            with tempfile.TemporaryDirectory(prefix="kasper-pdf-image-") as image_dir:
-                image_path = Path(image_dir) / "page.png"
-                pages[0].save(image_path, "PNG")
+            image_content = [{"type": "text", "text":
+                f"استخرج النص واشرح محتوى صفحات ملف PDF المصوّر. تمت معالجة أول {scanned_count} من {page_count} صفحة."}]
+            for index, page in enumerate(pages, start=1):
+                image_path = Path(temp_dir) / f"page-{index}.png"
+                page.save(image_path, "PNG")
                 encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+                image_content.append({"type": "image_url", "image_url":
+                    {"url": f"data:image/png;base64,{encoded}"}})
             response = await client.chat.completions.create(
                 model=VISION_MODEL,
-                messages=[{"role": "user", "content": [
-                    {"type": "text", "text": "استخرج النص من الصفحة واشرح محتواها بالعربية."},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
-                ]}],
+                messages=[{"role": "user", "content": image_content}],
             )
-            await send_long_message(message, response.choices[0].message.content)
+            result_text = response.choices[0].message.content or ""
+            if scanned_count < page_count:
+                result_text += f"\n\nملاحظة: تمت معالجة {scanned_count} صفحات فقط من أصل {page_count} بسبب حد الصفحات المصوّرة."
+            await send_long_message(message, result_text)
     except Exception:
         logger.exception("PDF analysis failed")
         await message.reply_text("❌ تعذر تحليل ملف PDF. تأكد من سلامة الملف وحاول مجدداً.")
@@ -243,6 +262,8 @@ async def generate_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await message.reply_text("🎨 جارٍ إنشاء الصورة...")
         result = await client.images.generate(model=IMAGE_MODEL, prompt=prompt, size="1024x1024")
+        if not result.data or not result.data[0].b64_json:
+            raise RuntimeError("Image provider returned no image data")
         image_bytes = base64.b64decode(result.data[0].b64_json)
         with tempfile.TemporaryDirectory(prefix="kasper-generated-") as temp_dir:
             path = Path(temp_dir) / "generated.png"
@@ -279,12 +300,29 @@ async def agent(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text("🧠 جارٍ تحليل المهمة...")
-        response = await client.responses.create(
-            model=CHAT_MODEL,
-            input=[{"role": "system", "content":
-                "حلل المهمة، ضع خطة موجزة، ثم قدم نتيجة عملية مع توضيح الافتراضات."},
-                   {"role": "user", "content": task}],
+        instructions = (
+            "أنت وكيل بحث وتحليل. افهم المطلوب، وحدد ما يحتاج إلى تحقق حديث، "
+            "واستخدم أداة البحث على الويب عند الحاجة. افصل الحقائق المدعومة عن "
+            "الاستنتاجات، واذكر الروابط أو أسماء المصادر التي ظهرت في نتائج البحث. "
+            "إذا لم تستخدم البحث فلا تدّع أنك تحققت من معلومات حديثة. اختم بخطوات عملية."
         )
+        request = {
+            "model": CHAT_MODEL,
+            "instructions": instructions,
+            "input": task,
+        }
+        if AGENT_WEB_SEARCH:
+            request["tools"] = [{"type": "web_search_preview"}]
+            request["tool_choice"] = "auto"
+        try:
+            response = await client.responses.create(**request)
+        except Exception:
+            if not AGENT_WEB_SEARCH:
+                raise
+            logger.warning("Agent web search unavailable; retrying without web tool", exc_info=True)
+            request.pop("tools", None)
+            request.pop("tool_choice", None)
+            response = await client.responses.create(**request)
         await send_long_message(update.effective_message, response.output_text)
     except Exception:
         logger.exception("Agent request failed")
