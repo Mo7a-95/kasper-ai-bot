@@ -284,7 +284,7 @@ async def generate_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await message.reply_text("🎨 جارٍ إنشاء الصورة...")
-        result = await client.images.generate(model=IMAGE_MODEL, prompt=prompt, size="1024x1024")
+        result = await paid_call(update.effective_user.id, CREDIT_COSTS["image"], "image", lambda: client.images.generate(model=IMAGE_MODEL, prompt=prompt, size="1024x1024"))
         if not result.data or not result.data[0].b64_json:
             raise RuntimeError("Image provider returned no image data")
         image_bytes = base64.b64decode(result.data[0].b64_json)
@@ -476,6 +476,14 @@ def build_application():
     app.add_handler(CommandHandler("newchat", newchat))
     app.add_handler(CommandHandler("memory", memory))
     app.add_handler(CommandHandler("clear", clear))
+    app.add_handler(CommandHandler("image", generate_image))
+    app.add_handler(CommandHandler("myid", myid))
+    app.add_handler(CommandHandler("balance", balance_command))
+    app.add_handler(CommandHandler("plans", plans_command))
+    app.add_handler(CommandHandler("redeem", redeem_command))
+    app.add_handler(CommandHandler("key", key_command))
+    app.add_handler(CommandHandler("credit", credit_command))
+    app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("admin", admin))
     app.add_handler(CommandHandler("agent", agent))
     for command in SMART_COMMANDS:
