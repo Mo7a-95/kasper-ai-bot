@@ -121,3 +121,19 @@ def test_activation_key_concurrent_redemption_only_once(tmp_path):
         results = list(pool.map(redeem, [10, 11]))
     assert sum(result is not None for result in results) == 1
     assert storage.get_balance(10, db) + storage.get_balance(11, db) == 50
+
+
+def test_usage_telemetry_summary_and_service_breakdown(tmp_path):
+    db = str(tmp_path / "usage.sqlite3")
+    storage.init_db(db)
+    storage.record_usage(1, "chat", 1, True, 120, db)
+    storage.record_usage(1, "image", 10, False, 900, db)
+    summary = storage.get_usage_summary(24, db)
+    assert summary == {
+        "requests": 2, "successful": 1, "failed": 1,
+        "credits": 1, "avg_latency_ms": 510,
+    }
+    by_service = storage.get_usage_by_service(24, db)
+    assert {row["service"]: row["requests"] for row in by_service} == {
+        "chat": 1, "image": 1,
+    }
