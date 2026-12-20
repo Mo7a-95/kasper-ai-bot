@@ -11,10 +11,10 @@ This file records the initial findings and changes committed to the isolated dev
 1. **Async provider calls** — Telegram handlers use AsyncOpenAI and await chat, vision, agent, and image-generation requests.
 2. **SQLite concurrency** — each operation owns and closes its connection; async handlers call storage through asyncio.to_thread. WAL is enabled once at database initialization rather than renegotiated on every concurrent connection. A composite user/id index and a 30-second busy timeout are configured.
 3. **Validation** — storage rejects unsupported roles and non-text message bodies; history limits are handled safely.
-4. **Regression tests** — tests cover user/message lifecycle, history ordering and limits, invalid data, and concurrent writes from eight worker threads.
+4. **Regression tests** — five tests cover user/message lifecycle, history ordering and limits, invalid data, concurrent writes from eight worker threads, and zero-length history behavior.
 5. **Configuration and privacy** — credentials are environment variables, errors returned to users are generic, admin callbacks are authorized server-side, and pending Telegram updates are preserved.
 6. **Persistent database** — DATABASE_PATH is configurable. Railway Volume setup is documented but has not been inspected or changed.
-7. **CI** — GitHub Actions compiles Python and runs pytest. The previous workflow run failed during pytest; the latest commits trigger a new run and its result must be checked before this phase is declared validated.
+7. **CI** — fixed Python module discovery by setting PYTHONPATH in GitHub Actions. Latest run for commit f52e28cc6f5823bc375a74e5bde24ace4a6cc70d completed successfully: compileall and pytest both passed.
 
 ## Phase 2 — AI services
 
@@ -28,7 +28,6 @@ This file records the initial findings and changes committed to the isolated dev
 
 ## Remaining validation before production
 
-- Confirm the latest GitHub Actions run is green and investigate any test failures.
 - Run the bot with a separate test Telegram bot and test OpenAI credentials; verify text, vision, image generation, PDF, web-search agent, command routing, and admin allow/deny.
 - Verify Railway Volume mount and DATABASE_PATH in a non-production service, then confirm data survives restart/redeploy.
 - Confirm Poppler availability if scanned-PDF support is required.
