@@ -356,14 +356,15 @@ async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS:
         await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
         return
-    users, messages = await db_call(storage.get_stats)
+    stats = await db_call(storage.get_stats)
     keyboard = [
         [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats")],
         [InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users")],
-        [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast")],
+        [InlineKeyboardButton("🔑 المفاتيح", callback_data="admin_keys")],
+        [InlineKeyboardButton("📢 الإذاعة", callback_data="admin_broadcast_help")],
     ]
     await update.effective_message.reply_text(
-        f"👑 لوحة المشرف\nالمستخدمون: {users} | الرسائل: {messages}",
+        f"👑 لوحة المشرف\nالمستخدمون: {stats['users']} | الرسائل: {stats['messages']}",
         reply_markup=InlineKeyboardMarkup(keyboard))
 
 
@@ -475,14 +476,6 @@ def build_application():
     app.add_handler(CommandHandler("newchat", newchat))
     app.add_handler(CommandHandler("memory", memory))
     app.add_handler(CommandHandler("clear", clear))
-    app.add_handler(CommandHandler("image", generate_image))
-    app.add_handler(CommandHandler("myid", myid))
-    app.add_handler(CommandHandler("balance", balance_command))
-    app.add_handler(CommandHandler("plans", plans_command))
-    app.add_handler(CommandHandler("redeem", redeem_command))
-    app.add_handler(CommandHandler("key", key_command))
-    app.add_handler(CommandHandler("credit", credit_command))
-    app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("admin", admin))
     app.add_handler(CommandHandler("agent", agent))
     for command in SMART_COMMANDS:
