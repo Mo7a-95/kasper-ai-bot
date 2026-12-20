@@ -5,23 +5,32 @@ handlers. Call these synchronous functions with asyncio.to_thread from handlers.
 """
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_PATH = os.getenv("DATABASE_PATH", "memory.db")
 MAX_MEMORY = 20
 
 
-def _connect(path=DEFAULT_PATH):
+@contextmanager
+def _connection(path=DEFAULT_PATH):
     Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    return conn
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db(path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS conversations(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL)""")
@@ -31,7 +40,7 @@ def init_db(path=DEFAULT_PATH):
 
 
 def save_user(user_id, username=None, first_name=None, path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         conn.execute("""INSERT INTO users(user_id, username, first_name)
             VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET
             username=excluded.username, first_name=excluded.first_name""",
@@ -41,13 +50,13 @@ def save_user(user_id, username=None, first_name=None, path=DEFAULT_PATH):
 def save_message(user_id, role, content, path=DEFAULT_PATH):
     if role not in {"user", "assistant"}:
         raise ValueError("Unsupported conversation role")
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         conn.execute("INSERT INTO conversations(user_id, role, content) VALUES (?, ?, ?)",
                      (user_id, role, content))
 
 
 def get_history(user_id, limit=MAX_MEMORY, path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         rows = conn.execute("""SELECT role, content FROM conversations
             WHERE user_id=? ORDER BY id DESC LIMIT ?""", (user_id, limit)).fetchall()
     rows.reverse()
@@ -55,18 +64,18 @@ def get_history(user_id, limit=MAX_MEMORY, path=DEFAULT_PATH):
 
 
 def clear_memory(user_id, path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         conn.execute("DELETE FROM conversations WHERE user_id=?", (user_id,))
 
 
 def get_stats(path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         messages = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
     return users, messages
 
 
 def get_message_count(user_id, path=DEFAULT_PATH):
-    with _connect(path) as conn:
+    with _connection(path) as conn:
         return conn.execute("SELECT COUNT(*) FROM conversations WHERE user_id=?",
                             (user_id,)).fetchone()[0]
