@@ -10,8 +10,24 @@ Set these environment variables in the deployment platform (never commit secrets
 - `CHAT_MODEL` — optional text model; default: `gpt-4o-mini`.
 - `VISION_MODEL` — optional vision model; default: `gpt-4o`.
 - `IMAGE_MODEL` — optional image model; default: `gpt-image-1`.
+- `AGENT_WEB_SEARCH` — enable the Responses API web-search tool for `/agent`; defaults to `true`. The agent falls back to a non-web response if the tool is unavailable.
 - `DATABASE_PATH` — optional SQLite file path; default: `memory.db`.
-- `MAX_PDF_BYTES` and `MAX_PDF_PAGES` — optional PDF limits.
+- `MAX_PDF_BYTES` — maximum uploaded PDF size; default: 15 MiB.
+- `MAX_PDF_PAGES` — maximum total PDF pages; default: 80.
+- `MAX_SCANNED_PDF_PAGES` — maximum scanned pages rasterized and sent to vision; default: 5.
+- `MAX_PHOTO_BYTES` — maximum downloaded photo size; default: 10 MiB.
+
+## AI capabilities
+
+- Text chat with per-user conversation history.
+- Image understanding using the configured vision model.
+- Text PDF extraction and summarization.
+- Scanned PDF OCR/visual analysis for a bounded number of pages (requires Poppler).
+- Image generation.
+- Smart prompt modes: think, research, debate, translate, rewrite, SEO, and code.
+- `/agent` task analysis with optional web search. Web search availability and model/account access must be verified with a live API test.
+
+The scanned-PDF page cap is intentionally separate from the total PDF page cap to limit memory use and provider cost. If a document has more scanned pages than the cap, the response reports that only the first configured number of pages were processed.
 
 ## Local setup
 
@@ -35,7 +51,7 @@ Mount a Railway Volume and set `DATABASE_PATH` to a file inside its mount direct
 ## Safety notes
 
 - API keys are read from environment variables.
-- SQLite connections are opened per operation and closed reliably.
-- User-facing error messages do not expose provider exception details.
+- SQLite connections are opened per operation and closed reliably; WAL is enabled at database initialization.
+- User-facing provider errors do not expose raw exception details.
 - Admin callbacks are checked server-side against `ADMIN_IDS`.
 - This repository's CI runs Python compilation and pytest; passing CI is not a live Telegram/OpenAI integration test.
