@@ -472,6 +472,38 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"📢 تم الإرسال: {sent} | تعذر الإرسال: {failed}")
 
 
+async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    summary = await db_call(storage.get_usage_summary, 24)
+    await update.effective_message.reply_text(
+        f"📈 استخدام آخر 24 ساعة\\nالطلبات: {summary['requests']}\\n"
+        f"الناجحة: {summary['successful']} | الفاشلة: {summary['failed']}\\n"
+        f"النقاط المستهلكة: {summary['credits']}\\nمتوسط زمن المزود: {summary['avg_latency_ms']} ms")
+
+
+async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    stats = await db_call(storage.get_stats)
+    await update.effective_message.reply_text(
+        "🩺 فحص التطبيق\\nالحالة: يعمل\\nقاعدة البيانات: متاحة\\n"
+        f"المستخدمون: {stats['users']}\\nالطلبات النشطة: {request_guard.active_total}")
+
+
+async def revoke_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("❌ هذا الأمر للمشرف فقط.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("الاستخدام: /revoke_key رمز_التفعيل")
+        return
+    revoked = await db_call(storage.revoke_activation_key, context.args[0])
+    await update.effective_message.reply_text("✅ تم إلغاء المفتاح." if revoked else "لم يتم العثور على مفتاح نشط بهذا الرمز.")
+
+
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"🆔 Your ID: {update.effective_user.id}")
 
@@ -486,6 +518,7 @@ async def post_init(application):
         BotCommand("newchat", "محادثة جديدة"), BotCommand("memory", "عرض الذاكرة"),
         BotCommand("clear", "مسح الذاكرة"), BotCommand("image", "إنشاء صورة"),
         BotCommand("admin", "لوحة المشرف"), BotCommand("balance", "رصيدك"), BotCommand("redeem", "تفعيل مفتاح"), BotCommand("plans", "الخطط"),
+        BotCommand("usage", "استخدام النظام للمشرف"), BotCommand("health", "حالة النظام للمشرف"),
     ])
 
 
@@ -505,6 +538,9 @@ def build_application():
     app.add_handler(CommandHandler("key", key_command))
     app.add_handler(CommandHandler("credit", credit_command))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
+    app.add_handler(CommandHandler("usage", usage_command))
+    app.add_handler(CommandHandler("health", health_command))
+    app.add_handler(CommandHandler("revoke_key", revoke_key_command))
     app.add_handler(CommandHandler("admin", admin))
     app.add_handler(CommandHandler("agent", agent))
     for command in SMART_COMMANDS:
