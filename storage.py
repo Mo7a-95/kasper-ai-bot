@@ -59,6 +59,10 @@ def init_db(path=DEFAULT_PATH):
             status TEXT NOT NULL DEFAULT 'active', source TEXT NOT NULL,
             UNIQUE(user_id, plan_code, starts_at))""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status ON subscriptions(user_id, status, expires_at)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS usage_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, service TEXT NOT NULL,
+            credits INTEGER NOT NULL, success INTEGER NOT NULL, latency_ms INTEGER NOT NULL, created_at TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_events_created ON usage_events(created_at)")
 
 
 def save_user(user_id, username=None, first_name=None, path=DEFAULT_PATH):
@@ -239,3 +243,24 @@ def list_subscriptions(user_id, path=DEFAULT_PATH):
         rows = conn.execute("""SELECT plan_code,starts_at,expires_at,status,source FROM subscriptions
             WHERE user_id=? ORDER BY expires_at DESC""", (user_id,)).fetchall()
         return [dict(row) for row in rows]
+
+
+def record_usage(user_id, service, credits, success, latency_ms, path=DEFAULT_PATH):
+    with _connection(path) as conn:
+        conn.execute("""INSERT INTO usage_events(user_id,service,credits,success,latency_ms,created_at)
+            VALUES (?,?,?,?,?,?)""", (user_id, service, credits, int(bool(success)),
+            max(0, int(latency_ms)), _now()))
+
+
+def get_usage_summary(hours=24, path=DEFAULT_PATH):
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours)))).isoformat()
+    with _connection(path) as conn:
+        row = conn.execute("""SELECT COUNT(*) AS requests,
+            COALESCE(SUM(success),0) AS successful,
+            COALESCE(SUM(CASE WHEN success=0 THEN 1 ELSE 0 END),0) AS failed,
+            COALESCE(SUM(CASE WHEN success=1 THEN credits ELSE 0 END),0) AS credits,
+            COALESCE(AVG(latency_ms),0) AS avg_latency_ms
+            FROM usage_events WHERE created_at>=?""", (cutoff,)).fetchone()
+    return {"requests": int(row["requests"]), "successful": int(row["successful"]),
+            "failed": int(row["failed"]), "credits": int(row["credits"]),
+            "avg_latency_ms": int(row["avg_latency_ms"])}
