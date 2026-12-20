@@ -30,6 +30,7 @@ from pdf2image import convert_from_path
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-6.2-sol")
 
 ADMIN_ID = 685333833
 
@@ -338,7 +339,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
         messages = get_history(user_id)
 
         response = client.responses.create(
-            model="gpt-5",
+            model=CHAT_MODEL,
             input=messages,
             timeout=300
         )
