@@ -64,3 +64,28 @@ All changes remain on the development branch and in draft PR #1. The main branch
 - Subscription plans are metadata labels/durations attached to activation keys, not recurring billing contracts.
 - Live Telegram delivery, API charging, and provider refund behavior still require a test bot and test API account.
 - Verify the production SQLite backup and Railway Volume before schema rollout.
+
+
+## Phase 5 — abuse protection and observability
+
+1. Added per-user request cooldown and concurrent request ceilings around paid provider calls.
+2. Added persistent usage-event telemetry with service, charged credits, success/failure and provider latency; user content and secrets are not logged.
+3. Added administrator-only `/usage` and `/health` commands.
+4. Added clearer insufficient-credit and rate/concurrency-limit feedback.
+5. Added refund-failure critical logging and charged the agent's non-web fallback instead of allowing a free retry.
+
+## Phase 6 — reliability and release readiness
+
+1. Added tests for rate-limit enforcement, concurrency ceiling and cleanup after exceptions.
+2. Added usage summary and per-service aggregation.
+3. Added administrator-only activation-key revocation for keys that remain active.
+4. Corrected the welcome message balance interpolation and ensured the agent fallback remains billable.
+5. Documented environment controls and release gates.
+
+## Phase 5/6 limitations
+
+- Rate-limit and concurrency state are process-local; they reset on restart and are not coordinated between replicas.
+- Usage telemetry is operational reporting, not a financial settlement or provider invoice reconciliation system.
+- `/health` confirms the application can query its SQLite database; it does not perform a live OpenAI API health check.
+- No payment gateway, webhook signature verification, automated subscription billing, distributed rate limiter, alerting integration, or Railway deployment is included.
+- No production secrets, Railway variables, production database, or main branch were changed.
