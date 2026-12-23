@@ -1164,6 +1164,8 @@ async def set_commands(app):
     commands = [
     BotCommand("start", "بدء الإستخدام"),
     BotCommand("help", "مساعدة"),
+    BotCommand("adultconfirm", "تأكيد السن وشروط الاستخدام"),
+    BotCommand("models", "عرض نماذج الصور والفيديو"),
 
     ]
 
