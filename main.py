@@ -930,21 +930,61 @@ async def makecorn_model_callback(update: Update, context: ContextTypes.DEFAULT_
     )
 
 
-def _duration_setting(model):
+def _duration_setting(model, requested=15):
+    """Return the requested duration only when the selected model advertises it."""
     for option in model.get("options", []):
         if option.get("name") == "duration":
             values = option.get("values") or option.get("choices") or []
-            supported = []
+            supported = set()
             for item in values:
                 try:
                     value = int(item.get("value") if isinstance(item, dict) else item)
-                    if 10 <= value <= 30:
-                        supported.append(value)
+                    supported.add(value)
                 except (TypeError, ValueError):
-                    pass
-            if supported:
-                return min(supported)
+                    continue
+            return requested if requested in supported else None
+    # Some model catalogues omit duration when the model uses its fixed default.
     return None
+
+
+async def makecorn_preflight(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Read-only check: GET account + video model catalogue; never creates a job."""
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("هذا الفحص للمشرف فقط.")
+        return
+    try:
+        api = MakeCornClient()
+        account = await api.account()
+        models = await api.models("video")
+        candidates = []
+        for model in models:
+            if model.get("textToVideo") is not True:
+                continue
+            duration_ok = _duration_setting(model, 15) == 15
+            candidates.append((model, duration_ok))
+        lines = [
+            "فحص MakeCorn المبدئي (قراءة فقط — لا ينشئ فيديو ولا يخصم رصيداً)",
+            f"الخطة: {account.get('plan', 'غير معروفة')}",
+            f"canGenerate: {account.get('canGenerate', False)}",
+            f"رصيد المزود: {account.get('credits', 'غير معروف')}",
+            "نماذج الفيديو النصي:"
+        ]
+        if not candidates:
+            lines.append("لم يظهر نموذج معلن يدعم Text-to-Video.")
+        for model, duration_ok in candidates:
+            price = model.get("credits", {})
+            lines.append(
+                f"- {model.get('name', model.get('id'))} [{model.get('id')}]: "
+                f"15 ثانية={'مدعومة' if duration_ok else 'غير مثبتة ضمن خيارات النموذج'}؛ "
+                f"السعر={price}"
+            )
+        await update.message.reply_text("\\n".join(lines)[:4000])
+    except MakeCornError as exc:
+        await update.message.reply_text(
+            f"تعذر فحص حساب MakeCorn: {exc}\\n"
+            "تأكد من ضبط MAKECORN_API_KEY في Railway. لم يتم إنشاء أي مهمة."
+        )
+
 
 
 async def _makecorn_wait_and_send(message, api, kind, generation_id):
@@ -1001,7 +1041,7 @@ async def makecorn_process_text(update: Update, context: ContextTypes.DEFAULT_TY
                 await update.message.reply_text("هذا النموذج يتطلب صورة بداية؛ أرسل صورة مع الوصف.")
                 return True
             settings = {}
-            duration = _duration_setting(model)
+            duration = _duration_setting(model, 15)
             if duration is not None:
                 settings["duration"] = duration
             result = await api.create_video(model["id"], prompt, **settings)
@@ -1151,6 +1191,7 @@ CommandHandler("image", generate_image)
 app.add_handler(CommandHandler("adultconfirm", adult_confirm))
 app.add_handler(CommandHandler("models", makecorn_models))
 app.add_handler(CommandHandler("makecornstatus", makecorn_status))
+app.add_handler(CommandHandler("makecornpreflight", makecorn_preflight))
 app.add_handler(CallbackQueryHandler(makecorn_adult_callback, pattern=r"^mc:adult_ok$"))
 app.add_handler(CallbackQueryHandler(makecorn_model_callback, pattern=r"^mc:model:"))
 
@@ -1207,6 +1248,7 @@ async def set_commands(app):
     BotCommand("adultconfirm", "تأكيد السن وشروط الاستخدام"),
     BotCommand("models", "عرض نماذج الصور والفيديو"),
     BotCommand("makecornstatus", "اختبار اتصال MakeCorn"),
+    BotCommand("makecornpreflight", "فحص دعم فيديو 15 ثانية دون توليد"),
 
     ]
 
