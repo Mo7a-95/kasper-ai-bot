@@ -333,6 +333,8 @@ async def send_long_message(message, text):
 
 
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await makecorn_process_text(update, context):
+        return
     try:
 
         save_user(update.effective_user)
@@ -386,6 +388,8 @@ async def analyze_photo(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
+    if await makecorn_process_photo(update, context):
+        return
     try:
 
         await update.message.reply_text(
@@ -884,6 +888,11 @@ CommandHandler("clear", clear)
 app.add_handler(
 CommandHandler("image", generate_image)
 )
+
+app.add_handler(CommandHandler("adultconfirm", adult_confirm))
+app.add_handler(CommandHandler("models", makecorn_models))
+app.add_handler(CallbackQueryHandler(makecorn_adult_callback, pattern=r"^mc:adult_ok$"))
+app.add_handler(CallbackQueryHandler(makecorn_model_callback, pattern=r"^mc:model:"))
 
 app.add_handler(
 CommandHandler("myid", myid)
