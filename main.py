@@ -817,6 +817,9 @@ def makecorn_is_adult_confirmed(user_id):
 
 
 async def adult_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("تجربة MakeCorn متاحة للمشرف فقط حتى اكتمال نظام أرصدة المستخدمين.")
+        return
     keyboard = [[InlineKeyboardButton(
         "أؤكد أن عمري 18+ وأوافق على الشروط", callback_data="mc:adult_ok"
     )]]
@@ -831,6 +834,9 @@ async def adult_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def makecorn_adult_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+    if query.from_user.id != ADMIN_ID:
+        await query.message.reply_text("هذه الوظيفة للمشرف فقط أثناء الاختبار.")
+        return
     cursor.execute(
         "INSERT OR REPLACE INTO makecorn_adult_consent(user_id) VALUES (?)",
         (query.from_user.id,)
@@ -839,7 +845,33 @@ async def makecorn_adult_callback(update: Update, context: ContextTypes.DEFAULT_
     await query.edit_message_text("تم تسجيل التأكيد. أرسل /models لعرض النماذج.")
 
 
+
+async def makecorn_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("هذا الأمر للمشرف فقط.")
+        return
+    try:
+        api = MakeCornClient()
+        account = await api.account()
+        models = await api.models()
+        image_count = sum(1 for item in models if item.get("kind") == "image")
+        video_count = sum(1 for item in models if item.get("kind") == "video")
+        await update.message.reply_text(
+            "اتصال MakeCorn ناجح.\n"
+            f"الخطة: {account.get('plan', 'غير معروف')}\n"
+            f"الرصيد المتاح لدى المزود: {account.get('credits', 'غير معروف')}\n"
+            f"السماح بالتوليد: {account.get('canGenerate', False)}\n"
+            f"نماذج الصور: {image_count}\n"
+            f"نماذج الفيديو: {video_count}\n"
+            "لم يتم إنشاء أي صورة أو فيديو في اختبار الاتصال."
+        )
+    except MakeCornError as exc:
+        await update.message.reply_text(f"فشل اختبار اتصال MakeCorn: {exc}")
+
 async def makecorn_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("عرض النماذج متاح للمشرف فقط حتى تفعيل محاسبة أرصدة المستخدمين.")
+        return
     if not makecorn_is_adult_confirmed(update.effective_user.id):
         await update.message.reply_text("يلزم تأكيد السن والشروط أولاً عبر /adultconfirm")
         return
@@ -873,6 +905,9 @@ async def makecorn_model_callback(update: Update, context: ContextTypes.DEFAULT_
     query = update.callback_query
     await query.answer()
     _, _, kind, model_id = query.data.split(":", 3)
+    if query.from_user.id != ADMIN_ID:
+        await query.message.reply_text("هذه الوظيفة للمشرف فقط أثناء الاختبار.")
+        return
     if not makecorn_is_adult_confirmed(query.from_user.id):
         await query.message.reply_text("يلزم تأكيد السن والشروط عبر /adultconfirm")
         return
@@ -946,6 +981,8 @@ async def _makecorn_wait_and_send(message, api, kind, generation_id):
 
 
 async def makecorn_process_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return False
     model = context.user_data.get("mc_selected_model")
     if not model or not update.message or not update.message.text:
         return False
@@ -988,6 +1025,8 @@ async def makecorn_process_text(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def makecorn_process_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return False
     model = context.user_data.get("mc_selected_model")
     if not model:
         return False
@@ -1111,6 +1150,7 @@ CommandHandler("image", generate_image)
 
 app.add_handler(CommandHandler("adultconfirm", adult_confirm))
 app.add_handler(CommandHandler("models", makecorn_models))
+app.add_handler(CommandHandler("makecornstatus", makecorn_status))
 app.add_handler(CallbackQueryHandler(makecorn_adult_callback, pattern=r"^mc:adult_ok$"))
 app.add_handler(CallbackQueryHandler(makecorn_model_callback, pattern=r"^mc:model:"))
 
@@ -1166,6 +1206,7 @@ async def set_commands(app):
     BotCommand("help", "مساعدة"),
     BotCommand("adultconfirm", "تأكيد السن وشروط الاستخدام"),
     BotCommand("models", "عرض نماذج الصور والفيديو"),
+    BotCommand("makecornstatus", "اختبار اتصال MakeCorn"),
 
     ]
 
