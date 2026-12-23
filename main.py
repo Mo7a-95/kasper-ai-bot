@@ -15,6 +15,8 @@ from telegram.ext import (
 )
 
 from openai import OpenAI
+from makecorn_service import MakeCornClient, MakeCornError
+import asyncio
 
 import tempfile
 import sqlite3
@@ -72,6 +74,14 @@ CREATE TABLE IF NOT EXISTS users(
 )
 """)
 
+db.commit()
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS makecorn_adult_consent(
+    user_id INTEGER PRIMARY KEY,
+    confirmed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
 db.commit()
 
 MAX_MEMORY = 20
