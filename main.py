@@ -15,6 +15,8 @@ from telegram.ext import (
 )
 
 from openai import OpenAI
+from makecorn_service import MakeCornClient, MakeCornError
+import asyncio
 
 import tempfile
 import sqlite3
@@ -72,6 +74,14 @@ CREATE TABLE IF NOT EXISTS users(
 )
 """)
 
+db.commit()
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS makecorn_adult_consent(
+    user_id INTEGER PRIMARY KEY,
+    confirmed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
 db.commit()
 
 MAX_MEMORY = 20
@@ -323,6 +333,8 @@ async def send_long_message(message, text):
 
 
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await makecorn_process_text(update, context):
+        return
     try:
 
         save_user(update.effective_user)
@@ -376,6 +388,8 @@ async def analyze_photo(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
+    if await makecorn_process_photo(update, context):
+        return
     try:
 
         await update.message.reply_text(
@@ -792,6 +806,305 @@ async def generate_image(
             f"❌ {e}"
         )
     
+
+# ==========================
+# MAKECORN IMAGE / VIDEO
+# ==========================
+
+def makecorn_is_adult_confirmed(user_id):
+    cursor.execute("SELECT 1 FROM makecorn_adult_consent WHERE user_id=?", (user_id,))
+    return cursor.fetchone() is not None
+
+
+async def adult_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("تجربة MakeCorn متاحة للمشرف فقط حتى اكتمال نظام أرصدة المستخدمين.")
+        return
+    keyboard = [[InlineKeyboardButton(
+        "أؤكد أن عمري 18+ وأوافق على الشروط", callback_data="mc:adult_ok"
+    )]]
+    await update.message.reply_text(
+        "لاستخدام MakeCorn، أكد أنك بلغت السن القانونية. "
+        "لا ترفع إلا صورك الشخصية أو صور شخصيات خيالية مولدة بالذكاء الاصطناعي. "
+        "يُمنع استخدام صور أي شخص آخر أو أي محتوى لقاصرين.",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+
+async def makecorn_adult_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if query.from_user.id != ADMIN_ID:
+        await query.message.reply_text("هذه الوظيفة للمشرف فقط أثناء الاختبار.")
+        return
+    cursor.execute(
+        "INSERT OR REPLACE INTO makecorn_adult_consent(user_id) VALUES (?)",
+        (query.from_user.id,)
+    )
+    db.commit()
+    await query.edit_message_text("تم تسجيل التأكيد. أرسل /models لعرض النماذج.")
+
+
+
+async def makecorn_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("هذا الأمر للمشرف فقط.")
+        return
+    try:
+        api = MakeCornClient()
+        account = await api.account()
+        models = await api.models()
+        image_count = sum(1 for item in models if item.get("kind") == "image")
+        video_count = sum(1 for item in models if item.get("kind") == "video")
+        await update.message.reply_text(
+            "اتصال MakeCorn ناجح.\n"
+            f"الخطة: {account.get('plan', 'غير معروف')}\n"
+            f"الرصيد المتاح لدى المزود: {account.get('credits', 'غير معروف')}\n"
+            f"السماح بالتوليد: {account.get('canGenerate', False)}\n"
+            f"نماذج الصور: {image_count}\n"
+            f"نماذج الفيديو: {video_count}\n"
+            "لم يتم إنشاء أي صورة أو فيديو في اختبار الاتصال."
+        )
+    except MakeCornError as exc:
+        await update.message.reply_text(f"فشل اختبار اتصال MakeCorn: {exc}")
+
+async def makecorn_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("عرض النماذج متاح للمشرف فقط حتى تفعيل محاسبة أرصدة المستخدمين.")
+        return
+    if not makecorn_is_adult_confirmed(update.effective_user.id):
+        await update.message.reply_text("يلزم تأكيد السن والشروط أولاً عبر /adultconfirm")
+        return
+    try:
+        api = MakeCornClient()
+        models = await api.models()
+        if not models:
+            await update.message.reply_text("لا توجد نماذج متاحة لهذا الحساب.")
+            return
+        context.user_data["mc_models_cache"] = {
+            str(m["id"]): m for m in models if m.get("id")
+        }
+        rows = []
+        for model in models:
+            kind = model.get("kind")
+            icon = "🎬" if kind == "video" else "🖼"
+            price = (model.get("credits") or {}).get("default", "متغير")
+            label = f"{icon} {model.get('name', model.get('id'))} · {price} رصيد"
+            rows.append([InlineKeyboardButton(
+                label[:60], callback_data=f"mc:model:{kind}:{model['id']}"
+            )])
+        await update.message.reply_text(
+            "اختر النموذج. الأسعار من MakeCorn وتتغير حسب الإعدادات:",
+            reply_markup=InlineKeyboardMarkup(rows)
+        )
+    except MakeCornError as exc:
+        await update.message.reply_text(f"تعذر الاتصال بـ MakeCorn: {exc}")
+
+
+async def makecorn_model_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    _, _, kind, model_id = query.data.split(":", 3)
+    if query.from_user.id != ADMIN_ID:
+        await query.message.reply_text("هذه الوظيفة للمشرف فقط أثناء الاختبار.")
+        return
+    if not makecorn_is_adult_confirmed(query.from_user.id):
+        await query.message.reply_text("يلزم تأكيد السن والشروط عبر /adultconfirm")
+        return
+    model = context.user_data.get("mc_models_cache", {}).get(model_id)
+    if not model:
+        try:
+            model = next((m for m in await MakeCornClient().models(kind)
+                          if m.get("id") == model_id), None)
+        except MakeCornError as exc:
+            await query.message.reply_text(f"تعذر تحميل النموذج: {exc}")
+            return
+    if not model:
+        await query.message.reply_text("النموذج لم يعد متاحاً. أرسل /models للتحديث.")
+        return
+    context.user_data["mc_selected_model"] = model
+    await query.message.reply_text(
+        f"تم اختيار {model.get('name', model_id)}. أرسل الوصف كنص، "
+        "أو أرسل صورة مع وصفها في التعليق إذا كان النموذج يدعم الصور المرجعية. "
+        "استخدم فقط صورك أو صور شخصيات خيالية."
+    )
+
+
+def _duration_setting(model, requested=15):
+    """Return the requested duration only when the selected model advertises it."""
+    for option in model.get("options", []):
+        if option.get("name") == "duration":
+            values = option.get("values") or option.get("choices") or []
+            supported = set()
+            for item in values:
+                try:
+                    value = int(item.get("value") if isinstance(item, dict) else item)
+                    supported.add(value)
+                except (TypeError, ValueError):
+                    continue
+            return requested if requested in supported else None
+    # Some model catalogues omit duration when the model uses its fixed default.
+    return None
+
+
+async def makecorn_preflight(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Read-only check: GET account + video model catalogue; never creates a job."""
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text("هذا الفحص للمشرف فقط.")
+        return
+    try:
+        api = MakeCornClient()
+        account = await api.account()
+        models = await api.models("video")
+        candidates = []
+        for model in models:
+            if model.get("textToVideo") is not True:
+                continue
+            duration_ok = _duration_setting(model, 15) == 15
+            candidates.append((model, duration_ok))
+        lines = [
+            "فحص MakeCorn المبدئي (قراءة فقط — لا ينشئ فيديو ولا يخصم رصيداً)",
+            f"الخطة: {account.get('plan', 'غير معروفة')}",
+            f"canGenerate: {account.get('canGenerate', False)}",
+            f"رصيد المزود: {account.get('credits', 'غير معروف')}",
+            "نماذج الفيديو النصي:"
+        ]
+        if not candidates:
+            lines.append("لم يظهر نموذج معلن يدعم Text-to-Video.")
+        for model, duration_ok in candidates:
+            price = model.get("credits", {})
+            lines.append(
+                f"- {model.get('name', model.get('id'))} [{model.get('id')}]: "
+                f"15 ثانية={'مدعومة' if duration_ok else 'غير مثبتة ضمن خيارات النموذج'}؛ "
+                f"السعر={price}"
+            )
+        await update.message.reply_text("\\n".join(lines)[:4000])
+    except MakeCornError as exc:
+        await update.message.reply_text(
+            f"تعذر فحص حساب MakeCorn: {exc}\\n"
+            "تأكد من ضبط MAKECORN_API_KEY في Railway. لم يتم إنشاء أي مهمة."
+        )
+
+
+
+async def _makecorn_wait_and_send(message, api, kind, generation_id):
+    status_message = await message.reply_text("⏳ بدأ التوليد. سأرسل النتيجة عند اكتمالها.")
+    delay, attempts = (12, 26) if kind == "video" else (3, 20)
+    for _ in range(attempts):
+        await asyncio.sleep(delay)
+        status = (await api.video_status(generation_id) if kind == "video"
+                  else await api.image_status(generation_id))
+        state = status.get("status")
+        if state in ("queued", "processing"):
+            continue
+        if state == "failed" or status.get("withheld"):
+            await status_message.edit_text(
+                "تعذر تسليم النتيجة أو حُجبت وفق قواعد المزود. "
+                "يعيد MakeCorn أرصدته تلقائياً عند فشل التوليد."
+            )
+            return
+        if state == "succeeded":
+            if kind == "video":
+                url = status.get("url")
+                if url:
+                    await message.reply_video(video=url, caption="🎬 تم إنشاء الفيديو")
+                else:
+                    await status_message.edit_text("اكتمل التوليد دون رابط فيديو.")
+            else:
+                for url in (status.get("urls") or [])[:4]:
+                    await message.reply_photo(photo=url, caption="🖼 تم إنشاء الصورة")
+            await status_message.delete()
+            return
+    await status_message.edit_text(
+        "لا تزال المهمة قيد المعالجة. لم أكرر الطلب أو الخصم؛ تحقق من سجل MakeCorn لاحقاً."
+    )
+
+
+async def makecorn_process_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return False
+    model = context.user_data.get("mc_selected_model")
+    if not model or not update.message or not update.message.text:
+        return False
+    prompt = update.message.text.strip()
+    if not 1 <= len(prompt) <= 4000:
+        await update.message.reply_text("الوصف يجب أن يكون بين 1 و4000 حرف.")
+        return True
+    forbidden = ("underage", "minor", "child", "قاصر", "طفل", "طفلة", "مراهق", "مراهقة")
+    if any(term in prompt.lower() for term in forbidden):
+        await update.message.reply_text("رُفض الوصف لأنه يشير إلى قاصر.")
+        return True
+    try:
+        api = MakeCornClient()
+        if model.get("kind") == "video":
+            if model.get("textToVideo") is False:
+                await update.message.reply_text("هذا النموذج يتطلب صورة بداية؛ أرسل صورة مع الوصف.")
+                return True
+            settings = {}
+            duration = _duration_setting(model, 15)
+            if duration is not None:
+                settings["duration"] = duration
+            result = await api.create_video(model["id"], prompt, **settings)
+            generation_id = result.get("id")
+            kind = "video"
+        else:
+            result = await api.create_image(model["id"], prompt, count=1)
+            generations = result.get("generations") or []
+            generation_id = generations[0].get("id") if generations else None
+            kind = "image"
+        if not generation_id:
+            raise MakeCornError("لم يُرجع المزود رقم مهمة.")
+        context.user_data.pop("mc_selected_model", None)
+        await _makecorn_wait_and_send(update.message, api, kind, generation_id)
+    except MakeCornError as exc:
+        await update.message.reply_text(f"تعذر تنفيذ الطلب: {exc}")
+    except Exception as exc:
+        print("MAKECORN GENERATION ERROR:", repr(exc))
+        await update.message.reply_text("حدث خطأ أثناء التوليد.")
+    return True
+
+
+async def makecorn_process_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return False
+    model = context.user_data.get("mc_selected_model")
+    if not model:
+        return False
+    if not makecorn_is_adult_confirmed(update.effective_user.id):
+        await update.message.reply_text("يلزم تأكيد السن والشروط عبر /adultconfirm")
+        return True
+    caption = (update.message.caption or "").strip()
+    if not caption:
+        await update.message.reply_text("أعد إرسال الصورة مع وصفها في التعليق.")
+        return True
+    if model.get("kind") == "video" and model.get("imageToVideo") is False:
+        await update.message.reply_text("هذا النموذج لا يدعم تحويل الصور إلى فيديو.")
+        return True
+    try:
+        photo = update.message.photo[-1]
+        tg_file = await context.bot.get_file(photo.file_id)
+        image_bytes = await tg_file.download_as_bytearray()
+        api = MakeCornClient()
+        image_url = await api.upload_photo(bytes(image_bytes), "image/jpeg")
+        if model.get("kind") == "video":
+            result = await api.create_video(model["id"], caption, startFrameUrl=image_url)
+            generation_id, kind = result.get("id"), "video"
+        else:
+            result = await api.create_image(model["id"], caption, imageUrls=[image_url], count=1)
+            generations = result.get("generations") or []
+            generation_id, kind = (generations[0].get("id") if generations else None), "image"
+        if not generation_id:
+            raise MakeCornError("لم يُرجع المزود رقم مهمة.")
+        context.user_data.pop("mc_selected_model", None)
+        await _makecorn_wait_and_send(update.message, api, kind, generation_id)
+    except MakeCornError as exc:
+        await update.message.reply_text(f"تعذر تنفيذ الطلب: {exc}")
+    except Exception as exc:
+        print("MAKECORN PHOTO ERROR:", repr(exc))
+        await update.message.reply_text("تعذر رفع الصورة أو بدء التوليد.")
+    return True
+
+
 # ==========================
 # RUN
 # ==========================
@@ -875,6 +1188,13 @@ app.add_handler(
 CommandHandler("image", generate_image)
 )
 
+app.add_handler(CommandHandler("adultconfirm", adult_confirm))
+app.add_handler(CommandHandler("models", makecorn_models))
+app.add_handler(CommandHandler("makecornstatus", makecorn_status))
+app.add_handler(CommandHandler("makecornpreflight", makecorn_preflight))
+app.add_handler(CallbackQueryHandler(makecorn_adult_callback, pattern=r"^mc:adult_ok$"))
+app.add_handler(CallbackQueryHandler(makecorn_model_callback, pattern=r"^mc:model:"))
+
 app.add_handler(
 CommandHandler("myid", myid)
 )
@@ -925,6 +1245,10 @@ async def set_commands(app):
     commands = [
     BotCommand("start", "بدء الإستخدام"),
     BotCommand("help", "مساعدة"),
+    BotCommand("adultconfirm", "تأكيد السن وشروط الاستخدام"),
+    BotCommand("models", "عرض نماذج الصور والفيديو"),
+    BotCommand("makecornstatus", "اختبار اتصال MakeCorn"),
+    BotCommand("makecornpreflight", "فحص دعم فيديو 15 ثانية دون توليد"),
 
     ]
 
