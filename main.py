@@ -16,6 +16,7 @@ from telegram.ext import (
 
 from openai import OpenAI
 from makecorn_service import MakeCornClient, MakeCornError
+from billing import init_wallet, get_balance
 import asyncio
 
 import tempfile
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS makecorn_adult_consent(
 )
 """)
 db.commit()
+init_wallet("memory.db")
 
 MAX_MEMORY = 20
 
@@ -846,6 +848,15 @@ async def makecorn_adult_callback(update: Update, context: ContextTypes.DEFAULT_
 
 
 
+async def credits_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    balance = get_balance(user_id, "memory.db")
+    await update.message.reply_text(
+        f"رصيدك الداخلي: {balance} نقطة.\\n"
+        "الشحن والدفع غير مفعّلين بعد؛ لن يتم تنفيذ توليد مدفوع للمستخدمين حالياً."
+    )
+
+
 async def makecorn_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("هذا الأمر للمشرف فقط.")
@@ -1188,6 +1199,7 @@ app.add_handler(
 CommandHandler("image", generate_image)
 )
 
+app.add_handler(CommandHandler("credits", credits_command))
 app.add_handler(CommandHandler("adultconfirm", adult_confirm))
 app.add_handler(CommandHandler("models", makecorn_models))
 app.add_handler(CommandHandler("makecornstatus", makecorn_status))
@@ -1245,6 +1257,7 @@ async def set_commands(app):
     commands = [
     BotCommand("start", "بدء الإستخدام"),
     BotCommand("help", "مساعدة"),
+    BotCommand("credits", "عرض رصيدك الداخلي"),
     BotCommand("adultconfirm", "تأكيد السن وشروط الاستخدام"),
     BotCommand("models", "عرض نماذج الصور والفيديو"),
     BotCommand("makecornstatus", "اختبار اتصال MakeCorn"),
